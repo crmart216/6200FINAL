@@ -2,14 +2,18 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
 from Client.models.group_summary import GroupSummary
 from Client.models.local_group import LocalGroup
 from Client.models.local_identity import LocalIdentity
+from Client.models.local_invitation_package import LocalInvitationPackage
 from Client.models.user_profile import UserProfile
 from Client.state_store import ClientStateStore
+from Security.models.user import User
+from Security.services.group_services.key_services.key_package_service import KeyPackageService
 
 
 @pytest.fixture
@@ -25,7 +29,7 @@ def test_creates_database_and_schema_in_new_directory(tmp_path: Path) -> None:
     database = state_dir / "client.sqlite"
     assert database.is_file()
     with closing(sqlite3.connect(database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_pending_identity_survives_reopen(tmp_path: Path, identity: LocalIdentity) -> None:
@@ -124,14 +128,14 @@ def test_unsupported_schema_version_is_rejected(tmp_path: Path, identity: LocalI
 
     database = tmp_path / "client.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
-        _ = connection.execute("PRAGMA user_version = 3")
+        _ = connection.execute("PRAGMA user_version = 4")
 
-    with pytest.raises(RuntimeError, match="Unsupported client database schema version: 3"):
+    with pytest.raises(RuntimeError, match="Unsupported client database schema version: 4"):
         with closing(ClientStateStore(tmp_path)):
             pytest.fail("An unsupported database opened successfully.")
 
     with closing(sqlite3.connect(database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (4,)
         assert connection.execute("SELECT user_id FROM local_identity").fetchone() == (identity.profile.id,)
 
 
@@ -172,3 +176,44 @@ def test_v1_migration_preserves_account_and_groups_survive_reopen(tmp_path: Path
         assert store.list_groups(identity.profile.id, status="pending") == [pending.summary]
         assert store.list_groups("other-account") == []
         assert "private-snapshot" not in repr(pending)
+
+
+def test_v2_migration_preserves_groups_and_packages_survive_reopen(
+    tmp_path: Path, identity: LocalIdentity
+) -> None:
+    group = LocalGroup(GroupSummary("id", "Title", identity.profile.id), b"snapshot")
+    with closing(ClientStateStore(tmp_path)) as store:
+        store.save_pending_identity(identity)
+        store.save_registered_identity(identity.profile.id, "saved-token")
+        store.save_pending_group(group)
+        store.confirm_group(group.summary.id, identity.profile.id)
+    # Recreate the v2 layout while keeping its existing identity and group rows.
+    with closing(sqlite3.connect(tmp_path / "client.sqlite")) as connection, connection:
+        _ = connection.execute("DROP TABLE local_invitation_package")
+        _ = connection.execute("PRAGMA user_version = 2")
+
+    user = User(identity.profile.id, identity.profile.display_name)
+    service = KeyPackageService()
+    public, replacement = service.generate_packages(user, user.user_id.encode(), 2)
+    private = user.private_packages[public.package_id]
+    invitation_id = UUID(int=1)
+    record = LocalInvitationPackage(user.user_id, invitation_id, public, private)
+
+    with closing(ClientStateStore(tmp_path)) as store:
+        assert store.load_identity() == replace(identity, api_token="saved-token")
+        assert store.load_group(group.summary.id) == replace(group, status="confirmed")
+        assert store.save_invitation_package(record).public_package == public
+        alternate = replace(record, public_package=replacement, private_package=user.private_packages[replacement.package_id])
+        assert store.save_invitation_package(alternate).public_package == public
+
+    with closing(ClientStateStore(tmp_path)) as store:
+        restored = store.load_invitation_package(user.user_id, invitation_id)
+        assert restored is not None
+        assert restored.public_package == public
+        restored_private = store.load_private_key_package(user.user_id, public.package_id)
+        assert restored_private is not None
+        assert restored_private.package_id == public.package_id
+        assert restored_private.init_private_key.private_bytes_raw() == private.init_private_key.private_bytes_raw()
+        assert restored_private.leaf_private_key.private_bytes_raw() == private.leaf_private_key.private_bytes_raw()
+        assert store.load_private_key_package("other-user", public.package_id) is None
+        assert "private_package" not in repr(restored)

@@ -1,22 +1,25 @@
 """Coordinate signup, local account restoration, and directory reads."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from Security.models.group_models.managed_group_state import ManagedGroupState
+from Security.models.key_models.key_package import PrivateKeyPackage
 from Security.models.user import User
 from Security.services.group_services.group_service import GroupService
 from Security.services.group_services.group_service_helpers.group_state_codec import decode_epoch_zero, encode_epoch_zero
-from Security.services.group_services.key_services.key_package_service import KeyPackageService
+from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 from Security.services.group_services.key_services.tree_key_service import TreeKeyService
 
-from .api_client import ApiClient, ApiMalformedResponseError
+from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
 from .identity import IdentityService
 from .models.group_summary import GroupSummary
 from .models.local_group import LocalGroup
 from .models.local_identity import LocalIdentity
+from .models.local_invitation_package import LocalInvitationPackage
 from .models.server_invitation import ServerInvitation
+from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
 from .state_store import ClientStateStore
 
@@ -39,7 +42,8 @@ class ClientBackend:
         self._identity_service: IdentityService = identity_service
         self._api_client: ApiClient = api_client
         self._websocket_url: str = websocket_url
-        self._groups: GroupService = GroupService(KeyPackageService(), TreeKeyService())
+        self._key_packages: KeyPackageService = KeyPackageService()
+        self._groups: GroupService = GroupService(self._key_packages, TreeKeyService())
 
     def get_registered_profile(self) -> UserProfile | None:
         identity = self._state_store.load_identity()
@@ -146,6 +150,51 @@ class ClientBackend:
     def list_invitations(self) -> list[ServerInvitation]:
         _, token = self._registered_identity()
         return self._api_client.list_invitations(token)
+
+    def respond_to_invitation(self, invitation_id: UUID, decision: InvitationDecision) -> ServerInvitation:
+        identity, token = self._registered_identity()
+        user_id = identity.profile.id
+        current = self._api_client.get_invitation(token, invitation_id)
+        if current.invitation_id != invitation_id:
+            raise ApiMalformedResponseError(status_code=200, retry_after=None)
+        if current.invitee_user_id != user_id:
+            raise ValueError("Only the invitee can decide this invitation.")
+
+        if decision == "decline":
+            if current.status not in ("pending", "declined"):
+                raise ApiHttpError(409, None, message="This invitation is no longer pending.")
+            result = self._api_client.respond_to_invitation(token, invitation_id, decision)
+        else:
+            if current.status not in ("pending", "accepted", "claimed", "completed"):
+                raise ApiHttpError(409, None, message="This invitation cannot be accepted.")
+            saved = self._state_store.load_invitation_package(user_id, invitation_id)
+            if saved is None:
+                if current.status != "pending":
+                    raise ValueError("This invitation was accepted without a package saved on this device.")
+                saved = self._save_acceptance_package(identity, invitation_id)
+            expected = TrustedIdentity(user_id.encode("utf-8"), self._identity_service.public_key_bytes(identity))
+            if not self._key_packages.verify_package(saved.public_package, expected):
+                raise ValueError("The saved invitation package does not match this account.")
+            result = self._api_client.respond_to_invitation(token, invitation_id, decision, saved.public_package)
+
+        if result.invitation_id != invitation_id or result.invitee_user_id != user_id:
+            raise ApiMalformedResponseError(status_code=200, retry_after=None)
+        return result
+
+    def load_private_key_package(self, package_id: str) -> PrivateKeyPackage | None:
+        identity, _ = self._registered_identity()
+        return self._state_store.load_private_key_package(identity.profile.id, package_id)
+
+    def _save_acceptance_package(self, identity: LocalIdentity, invitation_id: UUID) -> LocalInvitationPackage:
+        try:
+            signing_key = Ed25519PrivateKey.from_private_bytes(identity.signing_private_key)
+        except ValueError:
+            raise ValueError("The saved account signing key is invalid.") from None
+        user = User(identity.profile.id, identity.profile.display_name, signing_key)
+        public, = self._key_packages.generate_packages(user, user.user_id.encode("utf-8"), 1)
+        return self._state_store.save_invitation_package(
+            LocalInvitationPackage(user.user_id, invitation_id, public, user.private_packages[public.package_id])
+        )
 
     def register(self, display_name: str) -> UserProfile:
         name = display_name.strip()

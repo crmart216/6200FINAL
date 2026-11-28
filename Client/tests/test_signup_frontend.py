@@ -12,6 +12,7 @@ import pytest
 from Client.api_client import ApiHttpError, ApiTransportError
 from Client.models.group_summary import GroupSummary
 from Client.models.server_invitation import ServerInvitation
+from Client.models.types import InvitationDecision
 from Client.models.user_profile import UserProfile
 from Client.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
 
@@ -36,6 +37,8 @@ class FakeBackend:
         self.invite_results: Queue[ServerInvitation] = Queue()
         self.invitation_refreshes: Queue[None] = Queue()
         self.invitation_results: Queue[list[ServerInvitation] | Exception] = Queue()
+        self.decisions: Queue[tuple[UUID, InvitationDecision]] = Queue()
+        self.decision_results: Queue[ServerInvitation | Exception] = Queue()
 
     @contextmanager
     def open(self) -> Generator["FakeBackend", None, None]:
@@ -94,6 +97,14 @@ class FakeBackend:
     def list_invitations(self) -> list[ServerInvitation]:
         self.invitation_refreshes.put(None)
         result = self.invitation_results.get(timeout=3)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+    def respond_to_invitation(self, invitation_id: UUID, decision: InvitationDecision) -> ServerInvitation:
+        self.decisions.put((invitation_id, decision))
+        result = self.decision_results.get(timeout=3)
         if isinstance(result, Exception):
             raise result
         return result
@@ -405,3 +416,96 @@ def test_refresh_classifies_invitations_preserves_rows_on_failure_and_ignores_la
         controller.poll()
         assert states == before
     assert backend.invitation_refreshes.empty()
+
+
+def test_only_pending_incoming_rows_can_be_decided_and_accept_waits_for_setup() -> None:
+    backend = FakeBackend(_PROFILE)
+    incoming = _server_invitation(incoming=True)
+    outgoing = _server_invitation(incoming=False)
+    declined = replace(incoming, invitation_id=UUID(int=3), status="declined")
+    with _start(backend) as (controller, _, states):
+        _ = _poll_next(controller, states)
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put([incoming, outgoing, declined])
+        _ = _poll_next(controller, states)
+
+        controller.select_invitation(outgoing.invitation_id)
+        assert not states[-1].can_decide()
+        controller.select_invitation(declined.invitation_id)
+        assert not states[-1].can_decide()
+        controller.respond_to_invitation("accept")
+        assert backend.decisions.empty()
+
+        controller.select_invitation(incoming.invitation_id)
+        assert states[-1].can_decide()
+        controller.respond_to_invitation("accept")
+        assert backend.decisions.get(timeout=3) == (incoming.invitation_id, "accept")
+        controller.respond_to_invitation("decline")
+        assert not states[-1].can_decide()
+        accepted = replace(incoming, status="claimed")
+        backend.decision_results.put(accepted)
+        state = _poll_next(controller, states)
+        assert state.incoming() == (accepted, declined)
+        assert state.outgoing() == (outgoing,)
+        assert "claimed" in state.invitation_status
+        assert "Waiting for group setup" in state.invitation_status
+        assert state.groups.confirmed == ()
+        assert not state.can_decide()
+    assert backend.decisions.empty()
+
+
+def test_failed_decision_requires_successful_refresh_before_retry() -> None:
+    backend = FakeBackend(_PROFILE)
+    pending = _server_invitation(incoming=True)
+    with _start(backend) as (controller, _, states):
+        _ = _poll_next(controller, states)
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put([pending])
+        _ = _poll_next(controller, states)
+        controller.select_invitation(pending.invitation_id)
+        controller.respond_to_invitation("decline")
+        assert backend.decisions.get(timeout=3) == (pending.invitation_id, "decline")
+        backend.decision_results.put(ApiTransportError(timed_out=True))
+        failed = _poll_next(controller, states)
+        assert failed.incoming() == (pending,)
+        assert not failed.can_decide()
+        assert "Refresh invitations" in failed.invitation_status
+
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put(ApiTransportError(timed_out=True))
+        assert not _poll_next(controller, states).can_decide()
+        controller.respond_to_invitation("decline")
+        assert backend.decisions.empty()
+
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put([pending])
+        assert _poll_next(controller, states).can_decide()
+        controller.respond_to_invitation("decline")
+        assert backend.decisions.get(timeout=3) == (pending.invitation_id, "decline")
+        declined = replace(pending, status="declined")
+        backend.decision_results.put(declined)
+        assert _poll_next(controller, states).incoming() == (declined,)
+
+
+def test_late_decision_result_is_ignored_after_close() -> None:
+    backend = FakeBackend(_PROFILE)
+    pending = _server_invitation(incoming=True)
+    with _start(backend) as (controller, worker, states):
+        _ = _poll_next(controller, states)
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put([pending])
+        _ = _poll_next(controller, states)
+        controller.select_invitation(pending.invitation_id)
+        controller.respond_to_invitation("accept")
+        assert backend.decisions.get(timeout=3) == (pending.invitation_id, "accept")
+        controller.close()
+        backend.decision_results.put(replace(pending, status="accepted"))
+        worker.join()
+        count = len(states)
+        controller.poll()
+        assert len(states) == count

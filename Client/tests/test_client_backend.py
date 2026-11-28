@@ -17,9 +17,12 @@ from Client.client_backend import ClientBackend, GroupStateMismatch
 from Client.identity import IdentityService
 from Client.models.group_summary import GroupSummary
 from Client.models.local_group import LocalGroup
+from Client.models.server_invitation import ServerInvitationStatus
 from Client.models.user_profile import UserProfile
 from Client.state_store import ClientStateStore
+from Security.models.key_models.key_package import PublicKeyPackage
 from Security.services.group_services.group_service_helpers.group_state_codec import encode_epoch_zero
+from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 
 _ORIGIN = "http://server:8000"
 _URL = "wss://EXAMPLE.test:443/chat?room=study%20group"
@@ -501,3 +504,123 @@ def test_invitation_uses_saved_token_and_validates_response(store: ClientStateSt
             sent = backend.invite_user("own", "bob")
             assert sent.status == "accepted"
             assert backend.list_invitations() == [sent]
+
+
+def _decision_response(invitee: str, status: ServerInvitationStatus = "pending") -> dict[str, str]:
+    return {
+        "invitation_id": str(_FIRST_ID), "group_id": "group-1", "group_name": "Title",
+        "inviter_user_id": "alice", "invitee_user_id": invitee, "status": status,
+        "created_at": "2026-12-01T12:00:00Z", "expires_at": "2026-12-01T13:00:00Z",
+    }
+
+
+@pytest.mark.parametrize("accepted_on_server", [False, True])
+def test_acceptance_saves_package_and_recovers_after_lost_response(
+    tmp_path: Path, accepted_on_server: bool
+) -> None:
+    submitted: list[dict[str, str]] = []
+    server_status: ServerInvitationStatus = "pending"
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal server_status
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        if request.url.path == "/api/invitations":
+            assert request.method == "GET"
+            return httpx.Response(200, json=[_decision_response("founder", server_status)])
+        if request.method == "GET":
+            assert request.url.path == f"/api/invitations/{_FIRST_ID}"
+            return httpx.Response(200, json=_decision_response("founder", server_status))
+        assert request.method == "PUT"
+        assert request.url.path == f"/api/invitations/{_FIRST_ID}/decision"
+        payload = cast(dict[str, object], loads(request.content))
+        assert payload["decision"] == "accept"
+        wire = cast(dict[str, str], payload["key_package"])
+        with closing(ClientStateStore(tmp_path)) as observer:
+            saved = observer.load_invitation_package("founder", _FIRST_ID)
+            identity = observer.load_identity()
+        assert saved is not None and identity is not None
+        public = PublicKeyPackage(
+            wire["package_id"], b64decode(wire["credential"]), b64decode(wire["init_public_key"]),
+            b64decode(wire["leaf_public_key"]), b64decode(wire["signing_public_key"]), b64decode(wire["signature"]),
+        )
+        assert public == saved.public_package
+        expected = TrustedIdentity(b"founder", IdentityService.public_key_bytes(identity))
+        assert KeyPackageService().verify_package(public, expected)
+        submitted.append(wire)
+        if len(submitted) == 1:
+            if accepted_on_server:
+                server_status = "accepted"
+            raise httpx.ReadTimeout("Response lost", request=request)
+        server_status = "claimed"
+        return httpx.Response(200, json=_decision_response("founder", server_status))
+
+    with closing(ClientStateStore(tmp_path)) as store, _backend(store, handle) as backend:
+        _ = _save_account(store)
+        with pytest.raises(ApiTransportError):
+            _ = backend.respond_to_invitation(_FIRST_ID, "accept")
+        assert len(submitted) == 1
+        original = backend.load_private_key_package(submitted[0]["package_id"])
+        assert original is not None
+
+    with closing(ClientStateStore(tmp_path)) as store, _backend(store, handle) as backend:
+        invitation, = backend.list_invitations()
+        if accepted_on_server:
+            assert invitation.status == "accepted"
+            assert len(submitted) == 1
+        else:
+            assert invitation.status == "pending"
+            assert backend.respond_to_invitation(_FIRST_ID, "accept").status == "claimed"
+            assert submitted[1] == submitted[0]
+        restored = backend.load_private_key_package(original.package_id)
+        assert restored is not None
+        assert restored.init_private_key.private_bytes_raw() == original.init_private_key.private_bytes_raw()
+        assert restored.leaf_private_key.private_bytes_raw() == original.leaf_private_key.private_bytes_raw()
+        assert backend.list_groups() == []
+
+
+def test_failed_local_save_never_sends_decision_request(store: ClientStateStore, tmp_path: Path) -> None:
+    profile = _save_account(store)
+    with closing(sqlite3.connect(tmp_path / "client.sqlite")) as connection, connection:
+        _ = connection.execute("""
+            CREATE TRIGGER fail_package_save AFTER INSERT ON local_invitation_package
+            BEGIN SELECT RAISE(FAIL, 'package write failed'); END
+            """)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        return httpx.Response(200, json=_decision_response(profile.id))
+
+    with _backend(store, handle) as backend:
+        with pytest.raises(sqlite3.IntegrityError, match="package write failed"):
+            _ = backend.respond_to_invitation(_FIRST_ID, "accept")
+    assert store.load_invitation_package(profile.id, _FIRST_ID) is None
+
+
+def test_decline_creates_no_package_and_is_idempotent(store: ClientStateStore) -> None:
+    profile = _save_account(store)
+    current: ServerInvitationStatus = "pending"
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal current
+        if request.method == "PUT":
+            assert _body(request) == {"decision": "decline"}
+            current = "declined"
+        return httpx.Response(200, json=_decision_response(profile.id, current))
+
+    with _backend(store, handle) as backend:
+        assert backend.respond_to_invitation(_FIRST_ID, "decline").status == "declined"
+        assert backend.respond_to_invitation(_FIRST_ID, "decline").status == "declined"
+    assert store.load_invitation_package(profile.id, _FIRST_ID) is None
+
+
+def test_outgoing_invitation_cannot_be_decided(store: ClientStateStore) -> None:
+    profile = _save_account(store)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        return httpx.Response(200, json=_decision_response("another-user"))
+
+    with _backend(store, handle) as backend:
+        with pytest.raises(ValueError, match="Only the invitee"):
+            _ = backend.respond_to_invitation(_FIRST_ID, "accept")
+    assert store.load_invitation_package(profile.id, _FIRST_ID) is None

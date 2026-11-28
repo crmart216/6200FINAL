@@ -1,12 +1,18 @@
-"""SQLite persistence for the local account and founder groups."""
+"""SQLite persistence for client accounts, groups, and invitation packages."""
 
 import sqlite3
 from pathlib import Path
 from typing import cast
+from uuid import UUID
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+from Security.models.key_models.key_package import PrivateKeyPackage, PublicKeyPackage
 
 from .models.group_summary import GroupSummary
 from .models.local_group import GroupStatus, LocalGroup
 from .models.local_identity import LocalIdentity
+from .models.local_invitation_package import LocalInvitationPackage
 from .models.user_profile import UserProfile
 
 
@@ -27,9 +33,9 @@ class ClientStateStore:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             row = cast(tuple[int], self._connection.execute("PRAGMA user_version").fetchone())
             version = row[0]
-            if version == 2:
+            if version == 3:
                 return
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError(f"Unsupported client database schema version: {version}")
             if version == 0:
                 _ = self._connection.execute("""
@@ -41,16 +47,32 @@ class ClientStateStore:
                         api_token TEXT
                     )
                     """)
+            if version < 2:
+                _ = self._connection.execute("""
+                    CREATE TABLE local_group (
+                        group_id TEXT PRIMARY KEY NOT NULL,
+                        title TEXT NOT NULL,
+                        founder_id TEXT NOT NULL,
+                        snapshot BLOB NOT NULL,
+                        status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed'))
+                    )
+                    """)
             _ = self._connection.execute("""
-                CREATE TABLE local_group (
-                    group_id TEXT PRIMARY KEY NOT NULL,
-                    title TEXT NOT NULL,
-                    founder_id TEXT NOT NULL,
-                    snapshot BLOB NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed'))
+                CREATE TABLE local_invitation_package (
+                    user_id TEXT NOT NULL,
+                    invitation_id TEXT NOT NULL,
+                    package_id TEXT NOT NULL UNIQUE,
+                    credential BLOB NOT NULL,
+                    init_public_key BLOB NOT NULL,
+                    leaf_public_key BLOB NOT NULL,
+                    signing_public_key BLOB NOT NULL,
+                    signature BLOB NOT NULL,
+                    init_private_key BLOB NOT NULL,
+                    leaf_private_key BLOB NOT NULL,
+                    PRIMARY KEY (user_id, invitation_id)
                 )
                 """)
-            _ = self._connection.execute("PRAGMA user_version = 2")
+            _ = self._connection.execute("PRAGMA user_version = 3")
 
     def load_identity(self) -> LocalIdentity | None:
         cursor = self._connection.execute("""
@@ -162,6 +184,86 @@ class ClientStateStore:
             )
             if cursor.rowcount != 1:
                 raise ValueError("The local group was not found for this account.")
+
+    def save_invitation_package(self, record: LocalInvitationPackage) -> LocalInvitationPackage:
+        """Persist the first package saved for the invitation and return the stored record."""
+        public, private = record.public_package, record.private_package
+        if (
+            public.package_id != private.package_id
+            or public.init_public_key != private.init_private_key.public_key().public_bytes_raw()
+            or public.leaf_public_key != private.leaf_private_key.public_key().public_bytes_raw()
+        ):
+            raise ValueError("The invitation package keys do not match.")
+        with self._connection:
+            _ = self._connection.execute(
+                """
+                INSERT INTO local_invitation_package (
+                    user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
+                    signing_public_key, signature, init_private_key, leaf_private_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, invitation_id) DO NOTHING
+                """,
+                (
+                    record.user_id, str(record.invitation_id), public.package_id, public.credential,
+                    public.init_public_key, public.leaf_public_key, public.signing_public_key, public.signature,
+                    private.init_private_key.private_bytes_raw(), private.leaf_private_key.private_bytes_raw(),
+                ),
+            )
+            saved = self.load_invitation_package(record.user_id, record.invitation_id)
+            if saved is None:
+                raise RuntimeError("The invitation package was not saved.")
+            return saved
+
+    def load_invitation_package(self, user_id: str, invitation_id: UUID) -> LocalInvitationPackage | None:
+        cursor = self._connection.execute(
+            """
+            SELECT user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
+                   signing_public_key, signature, init_private_key, leaf_private_key
+            FROM local_invitation_package WHERE user_id = ? AND invitation_id = ?
+            """,
+            (user_id, str(invitation_id)),
+        )
+        return self._read_invitation_package(cursor)
+
+    def load_private_key_package(self, user_id: str, package_id: str) -> PrivateKeyPackage | None:
+        cursor = self._connection.execute(
+            """
+            SELECT user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
+                   signing_public_key, signature, init_private_key, leaf_private_key
+            FROM local_invitation_package WHERE user_id = ? AND package_id = ?
+            """,
+            (user_id, package_id),
+        )
+        record = self._read_invitation_package(cursor)
+        return record.private_package if record is not None else None
+
+    @staticmethod
+    def _read_invitation_package(cursor: sqlite3.Cursor) -> LocalInvitationPackage | None:
+        row = cast(object, cursor.fetchone())
+        match row:
+            case None:
+                return None
+            case (
+                str() as owner, str() as invitation_id, str() as package_id, bytes() as credential,
+                bytes() as init_public, bytes() as leaf_public, bytes() as signing_public, bytes() as signature,
+                bytes() as init_private, bytes() as leaf_private,
+            ):
+                try:
+                    private = PrivateKeyPackage(
+                        package_id, X25519PrivateKey.from_private_bytes(init_private),
+                        X25519PrivateKey.from_private_bytes(leaf_private),
+                    )
+                    public = PublicKeyPackage(package_id, credential, init_public, leaf_public, signing_public, signature)
+                    if (
+                        private.init_private_key.public_key().public_bytes_raw() == init_public
+                        and private.leaf_private_key.public_key().public_bytes_raw() == leaf_public
+                    ):
+                        return LocalInvitationPackage(owner, UUID(invitation_id), public, private)
+                except ValueError:
+                    pass
+            case _:
+                pass
+        raise RuntimeError("Invalid invitation package in the client database.")
 
     def close(self) -> None:
         self._connection.close()

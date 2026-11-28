@@ -6,6 +6,8 @@ from uuid import UUID
 import httpx
 import pytest
 
+from Security.models.key_models.key_package import PublicKeyPackage
+
 from Client.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError, ApiTransportError
 from Client.models.group_registration_result import GroupRegistrationResult
 from Client.models.registered_user import RegisteredUser
@@ -387,5 +389,52 @@ def test_invitation_rate_limit_keeps_retry_after_without_leaking_body() -> None:
         with pytest.raises(ApiHttpError) as error:
             _ = client.create_invitation(_TOKEN, "group-id", "bob")
     assert error.value.status_code == 429
+    assert error.value.retry_after == "60"
+    assert _TOKEN not in str(error.value)
+
+
+def test_decline_invitation_sends_only_decision() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path == f"/api/invitations/{_CHALLENGE_ID}/decision"
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        assert loads(request.content) == {"decision": "decline"}
+        return httpx.Response(200, json={**_invitation_data(), "status": "declined"})
+
+    with closing(ApiClient(_ORIGIN, transport=httpx.MockTransport(handle))) as client:
+        assert client.respond_to_invitation(_TOKEN, _CHALLENGE_ID, "decline").status == "declined"
+
+
+def test_accept_invitation_sends_exact_public_package_fields() -> None:
+    package = PublicKeyPackage("pkg-1", b"a", b"b", b"c", b"d", b"e")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path == f"/api/invitations/{_CHALLENGE_ID}/decision"
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        assert loads(request.content) == {
+            "decision": "accept",
+            "key_package": {
+                "package_id": "pkg-1", "credential": "YQ==", "init_public_key": "Yg==",
+                "leaf_public_key": "Yw==", "signing_public_key": "ZA==", "signature": "ZQ==",
+            },
+        }
+        return httpx.Response(200, json={**_invitation_data(), "status": "claimed"})
+
+    with closing(ApiClient(_ORIGIN, transport=httpx.MockTransport(handle))) as client:
+        result = client.respond_to_invitation(_TOKEN, _CHALLENGE_ID, "accept", package)
+    assert result.invitation_id == _CHALLENGE_ID
+    assert result.status == "claimed"
+
+
+@pytest.mark.parametrize("status", [200, 409, 429])
+def test_decision_uses_typed_errors(status: int) -> None:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(
+        status, headers={"Retry-After": "60"}, json={"detail": _TOKEN},
+    ))
+    with closing(ApiClient(_ORIGIN, transport=transport)) as client:
+        with pytest.raises(ApiMalformedResponseError if status == 200 else ApiHttpError) as error:
+            _ = client.respond_to_invitation(_TOKEN, _CHALLENGE_ID, "decline")
+    assert error.value.status_code == status
     assert error.value.retry_after == "60"
     assert _TOKEN not in str(error.value)

@@ -20,6 +20,9 @@ group-list coordination with the backend worker.
 Invitation coverage includes server status parsing, per-request authentication,
 founder and recipient validation, and Tkinter Incoming and Outgoing updates.
 
+Decision coverage includes version-3 migration, public-only decision payloads,
+restart-safe acceptance, and Tkinter reconciliation after a failed decision.
+
 The current suite runs offline and requires neither a display nor a server.
 """
 

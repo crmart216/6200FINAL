@@ -1,7 +1,7 @@
 """Synchronous HTTP transport for signup, groups, the user directory, and invitations."""
 
 from base64 import b64decode, b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from math import isfinite
 from typing import TypeVar, cast
@@ -10,11 +10,14 @@ from uuid import UUID
 
 import httpx
 
+from Security.models.key_models.key_package import PublicKeyPackage
+
 from .models.group_registration_result import GroupRegistrationResult
 from .models.registered_user import RegisteredUser
 from .models.registration_challenge import RegistrationChallenge
 from .models.registration_result import RegistrationResult
 from .models.server_invitation import ServerInvitation
+from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
 
 _T = TypeVar("_T")
@@ -249,6 +252,40 @@ class ApiClient:
             error_message="The invitations could not be loaded.",
         )
 
+    def get_invitation(self, api_token: str, invitation_id: UUID) -> ServerInvitation:
+        return self._request(
+            "GET", f"/api/invitations/{invitation_id}", 200, _parse_invitation,
+            headers={"Authorization": f"Bearer {api_token}"},
+            error_message="The invitation could not be loaded.",
+        )
+
+    def respond_to_invitation(
+        self,
+        api_token: str,
+        invitation_id: UUID,
+        decision: InvitationDecision,
+        key_package: PublicKeyPackage | None = None,
+    ) -> ServerInvitation:
+        payload: dict[str, str | dict[str, str]] = {"decision": decision}
+        if decision == "accept":
+            if key_package is None:
+                raise ValueError("Acceptance requires a public key package.")
+            payload["key_package"] = {
+                "package_id": key_package.package_id,
+                "credential": _encode_binary(key_package.credential),
+                "init_public_key": _encode_binary(key_package.init_public_key),
+                "leaf_public_key": _encode_binary(key_package.leaf_public_key),
+                "signing_public_key": _encode_binary(key_package.signing_public_key),
+                "signature": _encode_binary(key_package.signature),
+            }
+        elif key_package is not None:
+            raise ValueError("Decline does not take a key package.")
+        return self._request(
+            "PUT", f"/api/invitations/{invitation_id}/decision", 200, _parse_invitation,
+            payload=payload, headers={"Authorization": f"Bearer {api_token}"},
+            error_message="The invitation decision could not be saved.",
+        )
+
     def _post(self, path: str, payload: dict[str, str], parse: Callable[[object], _T]) -> _T:
         return self._request("POST", path, 201, parse, payload=payload)
 
@@ -259,7 +296,7 @@ class ApiClient:
         expected_status: int | tuple[int, ...],
         parse: Callable[[object], _T],
         *,
-        payload: dict[str, str] | None = None,
+        payload: Mapping[str, str | Mapping[str, str]] | None = None,
         headers: dict[str, str] | None = None,
         error_message: str | None = None,
     ) -> _T:

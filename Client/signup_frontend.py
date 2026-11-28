@@ -10,11 +10,13 @@ from queue import Empty, Queue
 from threading import Event, Thread
 from tkinter import ttk
 from typing import Literal, Protocol
+from uuid import UUID
 
 from .api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
 from .client_backend import GroupStateMismatch
 from .models.group_summary import GroupSummary
 from .models.server_invitation import ServerInvitation
+from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
 
 
@@ -36,6 +38,8 @@ class SignupBackend(Protocol):
     def invite_user(self, group_id: str, user_id: str) -> ServerInvitation: ...
 
     def list_invitations(self) -> list[ServerInvitation]: ...
+
+    def respond_to_invitation(self, invitation_id: UUID, decision: InvitationDecision) -> ServerInvitation: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,10 +85,17 @@ class InviteRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionRequest:
+    invitation_id: UUID
+    decision: InvitationDecision
+
+
+@dataclass(frozen=True, slots=True)
 class InvitationResult:
     items: tuple[ServerInvitation, ...] = ()
     sent: ServerInvitation | None = None
     error: str | None = None
+    decision_id: UUID | None = None
 
 
 def _signup_error(error: Exception) -> str:
@@ -159,6 +170,8 @@ def _invitation_error(error: Exception) -> str:
             return "The group or recipient is unavailable for this invitation."
         case ApiMalformedResponseError():
             return "The server returned invalid invitation data."
+        case sqlite3.Error():
+            return "Could not save the invitation decision on this device."
         case _:
             return "Could not complete the invitation request."
 
@@ -168,7 +181,7 @@ class SignupWorker:
 
     def __init__(self, open_backend: Callable[[], AbstractContextManager[SignupBackend]]) -> None:
         self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult] = Queue()
-        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | None] = Queue()
+        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | None] = Queue()
         self._stopping: Event = Event()
         self._thread: Thread = Thread(target=self._run, args=(open_backend,), name="signup", daemon=False)
         self._thread.start()
@@ -186,6 +199,9 @@ class SignupWorker:
         self._requests.put(_Command.REFRESH_INVITATIONS)
 
     def invite_user(self, request: InviteRequest) -> None:
+        self._requests.put(request)
+
+    def respond_to_invitation(self, request: DecisionRequest) -> None:
         self._requests.put(request)
 
     def close(self) -> None:
@@ -215,7 +231,7 @@ class SignupWorker:
                             self.results.put(SignupResult(error=_signup_error(error)))
                     elif isinstance(request, GroupRequest):
                         self.results.put(self._register_group(backend, request))
-                    elif isinstance(request, InviteRequest) or request is _Command.REFRESH_INVITATIONS:
+                    elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:
                         try:
@@ -227,14 +243,21 @@ class SignupWorker:
 
 
     @staticmethod
-    def _invitations(backend: SignupBackend, request: InviteRequest | _Command) -> InvitationResult:
+    def _invitations(
+        backend: SignupBackend, request: InviteRequest | DecisionRequest | _Command
+    ) -> InvitationResult:
+        decision_id = request.invitation_id if isinstance(request, DecisionRequest) else None
         try:
             if isinstance(request, InviteRequest):
                 return InvitationResult(sent=backend.invite_user(request.group_id, request.user_id))
+            if isinstance(request, DecisionRequest):
+                return InvitationResult(
+                    sent=backend.respond_to_invitation(request.invitation_id, request.decision),
+                    decision_id=request.invitation_id,
+                )
             return InvitationResult(items=tuple(backend.list_invitations()))
         except Exception as error:
-            return InvitationResult(error=_invitation_error(error))
-
+            return InvitationResult(error=_invitation_error(error), decision_id=decision_id)
 
     @staticmethod
     def _load_groups(backend: SignupBackend, status: str = "") -> GroupResult:
@@ -273,6 +296,17 @@ class SignupState:
     invitations: tuple[ServerInvitation, ...] = ()
     invitation_status: str = ""
     invitation_busy: bool = False
+
+    selected_invitation_id: UUID | None = None
+    decisions_needing_refresh: frozenset[UUID] = frozenset()
+
+    def can_decide(self) -> bool:
+        invitation_id = self.selected_invitation_id
+        return (
+            not self.invitation_busy and invitation_id is not None
+            and invitation_id not in self.decisions_needing_refresh
+            and any(item.invitation_id == invitation_id and item.status == "pending" for item in self.incoming())
+        )
 
     def incoming(self) -> tuple[ServerInvitation, ...]:
         profile = self.profile
@@ -348,19 +382,46 @@ class SignupController:
         self._show(replace(self._state, invitation_status="Loading invitations…", invitation_busy=True))
         self._worker.refresh_invitations()
 
+    def select_invitation(self, invitation_id: UUID | None) -> None:
+        if self._closed or invitation_id == self._state.selected_invitation_id:
+            return
+        if invitation_id is None or any(item.invitation_id == invitation_id for item in self._state.incoming()):
+            self._show(replace(self._state, selected_invitation_id=invitation_id))
+
+    def respond_to_invitation(self, decision: InvitationDecision) -> None:
+        invitation_id = self._state.selected_invitation_id
+        if self._closed or invitation_id is None or not self._state.can_decide():
+            return
+        self._show(replace(self._state, invitation_status="Saving decision…", invitation_busy=True))
+        self._worker.respond_to_invitation(DecisionRequest(invitation_id, decision))
+
     def _show_invitations(self, result: InvitationResult) -> None:
+        needs_refresh: frozenset[UUID] = self._state.decisions_needing_refresh
         if result.error is not None:
-            self._show(replace(self._state, invitation_status=result.error, invitation_busy=False))
+            message = result.error
+            if result.decision_id is not None:
+                needs_refresh = needs_refresh | {result.decision_id}
+                message = f"{message} Refresh invitations before trying again."
+            self._show(replace(
+                self._state, invitation_status=message, invitation_busy=False,
+                decisions_needing_refresh=needs_refresh,
+            ))
             return
         items = self._state.invitations if result.sent is not None else result.items
         rows = {item.invitation_id: item for item in items}
         if result.sent is not None:
             rows[result.sent.invitation_id] = result.sent
             status = f"Invitation status: {result.sent.status}."
+            if result.decision_id is not None and result.sent.status in ("accepted", "claimed"):
+                status += " Waiting for group setup."
         else:
+            needs_refresh = frozenset()
             status = "" if rows else "No invitations."
+        selected = self._state.selected_invitation_id
         self._show(replace(
             self._state, invitations=tuple(rows.values()), invitation_status=status, invitation_busy=False,
+            selected_invitation_id=selected if selected in rows else None,
+            decisions_needing_refresh=needs_refresh,
         ))
 
     def poll(self) -> None:
@@ -418,7 +479,7 @@ class SignupFrontend:
     def __init__(self, root: tk.Tk, worker: SignupWorker) -> None:
         self._root: tk.Tk = root
         root.title("6200 Group Chat")
-        root.geometry("700x540")
+        root.geometry("700x580")
         root.minsize(560, 460)
         ttk.Style(root).configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
 
@@ -509,6 +570,19 @@ class SignupFrontend:
         )
         self._invitation_refresh.pack(anchor="w", pady=(0, 6))
         self._incoming: ttk.Treeview = self._invitation_table(self._invitation_tab, "Incoming", "From")
+        _ = self._incoming.bind("<<TreeviewSelect>>", lambda _event: self._select_invitation())
+        decisions = ttk.Frame(self._invitation_tab)
+        decisions.pack(fill="x", pady=(0, 8))
+        self._accept: ttk.Button = ttk.Button(
+            decisions, text="Accept", command=lambda: self._controller.respond_to_invitation("accept"),
+        )
+        self._accept.pack(side="left")
+        self._decline: ttk.Button = ttk.Button(
+            decisions, text="Decline", command=lambda: self._controller.respond_to_invitation("decline"),
+        )
+        self._decline.pack(side="left", padx=(6, 0))
+        self._decision_hint: tk.StringVar = tk.StringVar(master=root)
+        ttk.Label(decisions, textvariable=self._decision_hint).pack(side="left", padx=(8, 0))
         self._outgoing: ttk.Treeview = self._invitation_table(self._invitation_tab, "Outgoing", "To")
         self._shown_invitations: tuple[ServerInvitation, ...] = ()
         self._invitation_users: tuple[UserProfile, ...] = ()
@@ -523,7 +597,7 @@ class SignupFrontend:
         tree = ttk.Treeview(parent, columns=("group", "peer", "status", "id"), show="headings", height=4)
         for column, label, width in (
             ("group", "Group", 110), ("peer", peer_heading, 135),
-            ("status", "Status", 75), ("id", "Invitation ID", 250),
+            ("status", "Status", 190), ("id", "Invitation ID", 220),
         ):
             tree.heading(column, text=label)
             _ = tree.column(column, width=width)
@@ -541,6 +615,10 @@ class SignupFrontend:
 
     def _refresh_invitations(self) -> None:
         self._controller.refresh_invitations()
+
+    def _select_invitation(self) -> None:
+        selected = next(iter(self._incoming.selection()), None)
+        self._controller.select_invitation(UUID(selected) if selected is not None else None)
 
     def _submit(self) -> None:
         self._controller.submit(self._name.get())
@@ -620,6 +698,13 @@ class SignupFrontend:
         _ = self._invite_button.configure(state="normal" if can_invite else "disabled")
         _ = self._invitation_refresh.configure(state="disabled" if state.invitation_busy else "normal")
         self._invitation_status.set(state.invitation_status)
+        decision_state = "normal" if state.can_decide() else "disabled"
+        _ = self._accept.configure(state=decision_state)
+        _ = self._decline.configure(state=decision_state)
+        self._decision_hint.set("Waiting for group setup" if any(
+            item.invitation_id == state.selected_invitation_id and item.status in ("accepted", "claimed")
+            for item in state.incoming()
+        ) else "")
         if state.invitations == self._shown_invitations and state.users == self._invitation_users:
             return
         names = {user.id: user.display_name for user in state.users}
@@ -630,10 +715,15 @@ class SignupFrontend:
             tree.delete(*tree.get_children())
             for item in items:
                 peer = item.inviter_user_id if incoming else item.invitee_user_id
+                status = item.status.capitalize()
+                if incoming and item.status in ("accepted", "claimed"):
+                    status += " · Waiting for group setup"
                 _ = tree.insert(
                     "", "end", iid=str(item.invitation_id),
-                    values=(item.group_name, names.get(peer, peer), item.status.capitalize(), str(item.invitation_id)),
+                    values=(item.group_name, names.get(peer, peer), status, str(item.invitation_id)),
                 )
+        if state.selected_invitation_id is not None and self._incoming.exists(str(state.selected_invitation_id)):
+            self._incoming.selection_set(str(state.selected_invitation_id))
         self._shown_invitations = state.invitations
         self._invitation_users = state.users
 
