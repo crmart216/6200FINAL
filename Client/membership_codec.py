@@ -6,7 +6,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from Security.models.group_models.group_state import EpochSecrets
+from Security.models.group_models.group_state import EpochSecrets, SenderRatchet
 from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.models.group_models.ratchet_tree import RatchetTree, TreeNode
 from Security.models.key_models.key_package import PublicKeyPackage
@@ -21,10 +21,10 @@ def _encode(document: object) -> bytes:
     return dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def _document(blob: bytes) -> dict[str, object]:
+def _document(blob: bytes, versions: tuple[int, ...] = (1,)) -> dict[str, object]:
     try:
         data = _object(cast(object, loads(blob.decode("utf-8"))))
-        if _index(data.get("version")) == 1:
+        if _index(data.get("version")) in versions:
             return data
     except (ValueError, RecursionError):
         pass
@@ -135,8 +135,8 @@ def _validate_state(state: ManagedGroupState, roster: LeafRoster) -> None:
 def encode_state(state: ManagedGroupState, roster: LeafRoster) -> bytes:
     """Encode applied private state on this device. Never use as a wire payload."""
     secrets = state.epoch_secrets
-    if state.epoch < 1 or secrets is None or state.has_sender_ratchets():
-        raise ValueError("Only initialized post-genesis state without sender progress is supported.")
+    if state.epoch < 0 or secrets is None:
+        raise ValueError("Missing epoch state.")
     _validate_state(state, roster)
     nodes = _nodes(state.ratchet_tree)
     canonical_tree = RatchetTree()
@@ -160,7 +160,9 @@ def encode_state(state: ManagedGroupState, roster: LeafRoster) -> bytes:
     if any(len(value) != 32 for value in secret_values):
         raise ValueError("Unsupported epoch secret size.")
     return _encode({
-        "version": 1, "group_id": state.group_id, "title": state.title, "epoch": state.epoch,
+        "version": 2, "ratchets": [[i, r.chain_secret.hex(), r.next_generation] for i in range(len(roster))
+                                    if (r := state.get_sender_ratchet(i)) is not None],
+        "group_id": state.group_id, "title": state.title, "epoch": state.epoch,
         "own_leaf_index": state.own_leaf_index, "roster": roster,
         "transcript_hash": state.transcript_hash.hex(),
         "nodes": {str(i): node.public_key.hex() for i, node in nodes.items()},
@@ -171,7 +173,7 @@ def encode_state(state: ManagedGroupState, roster: LeafRoster) -> bytes:
 
 
 def decode_state(blob: bytes) -> tuple[ManagedGroupState, LeafRoster]:
-    data = _document(blob)
+    data = _document(blob, (1, 2))
     roster = _roster(_field(data, "roster"))
     nodes = _object(_field(data, "nodes"))
     tree = RatchetTree()
@@ -195,7 +197,7 @@ def decode_state(blob: bytes) -> tuple[ManagedGroupState, LeafRoster]:
         raise ValueError("Invalid epoch secrets.")
     init, encryption, sender, confirmation, membership = (_binary(value, length=32) for value in secrets)
     epoch = _index(_field(data, "epoch"))
-    if epoch == 0:
+    if epoch == 0 and data["version"] == 1:
         raise ValueError("Invalid applied membership epoch.")
     state = ManagedGroupState(
         group_id=_string(data.get("group_id")), title=_string(data.get("title")), epoch=epoch,
@@ -207,6 +209,13 @@ def decode_state(blob: bytes) -> tuple[ManagedGroupState, LeafRoster]:
         transcript_hash=_binary(data.get("transcript_hash"), length=32),
     )
     _validate_state(state, roster)
+    if data["version"] == 2:
+        for value in _array(_field(data, "ratchets")):
+            leaf, chain, generation = _array(value)
+            i = _index(leaf)
+            if i >= len(roster) or roster[i] is None or state.get_sender_ratchet(i) is not None:
+                raise ValueError("Invalid sender ratchet leaf.")
+            state.set_sender_ratchet(i, SenderRatchet(_binary(chain, length=32), _index(generation)))
     return state, roster
 
 

@@ -11,7 +11,9 @@ from uuid import UUID
 import httpx
 
 from Security.models.key_models.key_package import PublicKeyPackage
+from Security.models.key_models.protocols.application_message import ApplicationMessage
 
+from .chat import ArchiveEntry, ArchiveReceipt
 from .models.group_summary import GroupSummary
 from .models.membership import MembershipArtifact, MembershipDelivery, MembershipPublication
 from .models.group_registration_result import GroupRegistrationResult
@@ -214,6 +216,14 @@ def _parse_claim(value: object, invitation_id: UUID) -> PublicKeyPackage:
     )
 
 
+def _archive_entry(value: object) -> ArchiveEntry:
+    data = _object(value)
+    epoch, index = data.get("epoch"), data.get("transcript_index")
+    if type(epoch) is not int or epoch < 0 or type(index) is not int or index < 1:
+        raise ValueError
+    return ArchiveEntry(UUID(_text(data, "message_id")), epoch, index)
+
+
 class ApiClient:
     """Call API endpoints using an HTTP(S) origin without /api."""
 
@@ -406,6 +416,40 @@ class ApiClient:
             return parse(None if response.status_code == 204 else cast(object, response.json()))
         except ValueError:
             raise ApiMalformedResponseError(response.status_code, retry_after) from None
+
+    def upload_message(self, token: str, message_id: UUID, packet: ApplicationMessage) -> ArchiveReceipt:
+        def parse(value: object) -> ArchiveReceipt:
+            data = _object(value)
+            index = data.get("transcript_index")
+            if (data.get("group_id") != packet.group_id or data.get("message_id") != str(message_id)
+                    or type(index) is not int or index < 1):
+                raise ValueError
+            return ArchiveReceipt(packet.group_id, message_id, index)
+        return self._request("PUT", f"/api/groups/{quote(packet.group_id, safe='')}/messages/{message_id}",
+            200, parse, headers={"Authorization": f"Bearer {token}"},
+            payload={"epoch": packet.epoch, "encrypted_sender_data": _encode_binary(packet.encrypted_sender_data),
+                     "ciphertext": _encode_binary(packet.ciphertext)}, error_message="Message upload failed.")
+
+    def transcript(self, token: str, gid: str) -> list[ArchiveEntry]:
+        def parse(value: object) -> list[ArchiveEntry]:
+            if not isinstance(value, list):
+                raise ValueError
+            entries = [_archive_entry(item) for item in cast(list[object], value)]
+            if (len({item.id for item in entries}) != len(entries)
+                    or [item.index for item in entries] != sorted({item.index for item in entries})):
+                raise ValueError
+            return entries
+        return self._request("GET", f"/api/groups/{quote(gid, safe='')}/messages", 200, parse,
+                             headers={"Authorization": f"Bearer {token}"})
+
+    def retrieve_message(self, token: str, gid: str, entry: ArchiveEntry) -> ApplicationMessage:
+        def parse(value: object) -> ApplicationMessage:
+            data = _object(value)
+            if data.get("group_id") != gid or _archive_entry(data) != entry:
+                raise ValueError
+            return ApplicationMessage(gid, entry.epoch, _binary(data, "encrypted_sender_data"), _binary(data, "ciphertext"))
+        return self._request("GET", f"/api/groups/{quote(gid, safe='')}/messages/{entry.index}", 200, parse,
+                             headers={"Authorization": f"Bearer {token}"})
 
     def close(self) -> None:
         self._client.close()

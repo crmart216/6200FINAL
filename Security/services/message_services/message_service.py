@@ -38,6 +38,10 @@ class RatchetStep:
 encrypts both the signed payload and its sender metadata. Receiving checks the
 group, epoch, sender generation and signature before advancing that sender’s ratchet
 and returning the decoded text."""
+class MissingSenderGeneration(ValueError):
+    """A valid sender header refers to a later generation."""
+
+
 class MessageService:
     """Sign, encrypt, and receive in-order application messages."""
 
@@ -100,6 +104,9 @@ class MessageService:
             return message
 
     def decrypt(self, state: GroupState, message: ApplicationMessage) -> str:
+        return self.decrypt_with_sender(state, message)[1]
+
+    def decrypt_with_sender(self, state: GroupState, message: ApplicationMessage) -> tuple[int, str]:
         """Use the recipient’s group state to decrypt and verify the application message, advance the sender’s receive ratchet, and return decoded text."""
         state, secrets = self._require_state(state)
         if (message.group_id, message.epoch) != (state.group_id, state.epoch):
@@ -126,7 +133,9 @@ class MessageService:
 
         with _RATCHET_LOCK:
             ratchet = self._ratchet(state, secrets, context, leaf_index)
-            if generation != ratchet.next_generation:
+            if generation > ratchet.next_generation:
+                raise MissingSenderGeneration("Message is replayed or out of order.")
+            if generation < ratchet.next_generation:
                 raise ValueError("Message is replayed or out of order.")
 
             step = self.advance_ratchet(ratchet)
@@ -138,7 +147,7 @@ class MessageService:
             plaintext = payload.decode("utf-8")
 
             state.set_sender_ratchet(leaf_index, step.next_ratchet)
-            return plaintext
+            return leaf_index, plaintext
 
     def _ratchet(
         self,

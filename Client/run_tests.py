@@ -26,6 +26,8 @@ restart-safe acceptance, and Tkinter reconciliation after a failed decision.
 Membership coverage exercises durable publication, reconnect replay, epoch
 ordering, and exclusion of a removed member from the next epoch.
 
+Encrypted chat tests exercise archive ordering, exact-envelope retries, and ratchet recovery after restart.
+
 The current suite runs offline and requires neither a display nor a server.
 """
 

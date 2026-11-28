@@ -13,6 +13,8 @@ from Security.services.group_services.key_services.key_package_service import Ke
 from Security.services.group_services.key_services.tree_key_service import TreeKeyService
 
 from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
+from .chat import ChatEntry, ChatSync
+from .chat_service import ChatService
 from .identity import IdentityService
 from .membership_service import MembershipService
 from .models.group_summary import GroupSummary
@@ -49,6 +51,8 @@ class ClientBackend:
         self._membership: MembershipService = MembershipService(
             self._state_store, self._api_client, self._groups, self._key_packages,
         )
+
+        self._chat: ChatService = ChatService(state_store, api_client, self._membership)
 
     def get_registered_profile(self) -> UserProfile | None:
         identity = self._state_store.load_identity()
@@ -120,6 +124,22 @@ class ClientBackend:
         identity, _ = self._registered_identity()
         _, _, roster = self._membership.load(identity, group_id)
         return tuple(user_id for user_id in roster if user_id is not None)
+
+    def send_chat(self, group_id: str, body: str) -> ChatEntry:
+        identity, token = self._registered_identity()
+        return self._chat.send(identity, token, group_id, body)
+
+    def retry_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        identity, token = self._registered_identity()
+        return self._chat.retry(identity, token, group_id, message_id)
+
+    def sync_chat(self, group_id: str) -> ChatSync:
+        identity, token = self._registered_identity()
+        return self._chat.sync(identity, token, group_id)
+
+    def chat_history(self, group_id: str) -> tuple[ChatEntry, ...]:
+        identity, _ = self._registered_identity()
+        return self._chat.history(identity, group_id)
 
     def _registered_identity(self) -> tuple[LocalIdentity, str]:
         identity = self._state_store.load_identity()

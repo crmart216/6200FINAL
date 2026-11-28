@@ -10,6 +10,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from Security.models.key_models.key_package import PrivateKeyPackage, PublicKeyPackage
 
+from Security.models.key_models.protocols.application_message import ApplicationMessage
+from .chat import ChatEntry
 from .membership_codec import decode_publication, encode_publication
 from .models.membership import AppliedMembership, StagedMembership
 from .models.group_summary import GroupSummary
@@ -36,9 +38,9 @@ class ClientStateStore:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             row = cast(tuple[int], self._connection.execute("PRAGMA user_version").fetchone())
             version = row[0]
-            if version == 4:
+            if version == 5:
                 return
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4):
                 raise RuntimeError(f"Unsupported client database schema version: {version}")
             if version == 0:
                 _ = self._connection.execute("""
@@ -76,21 +78,29 @@ class ClientStateStore:
                         PRIMARY KEY (user_id, invitation_id)
                     )
                     """)
-            _ = self._connection.execute("""
-                CREATE TABLE applied_membership (
-                    group_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, epoch INTEGER NOT NULL,
-                    roster TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1))
-                )
-                """)
-            _ = self._connection.execute("""
-                CREATE TABLE staged_membership (
-                    group_id TEXT PRIMARY KEY, publication BLOB NOT NULL, snapshot BLOB NOT NULL
-                )
-                """)
-            _ = self._connection.execute("""
-                CREATE TABLE applied_membership_delivery (delivery_id TEXT PRIMARY KEY)
-                """)
-            _ = self._connection.execute("PRAGMA user_version = 4")
+            if version < 4:
+                _ = self._connection.execute("""
+                    CREATE TABLE applied_membership (
+                        group_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, epoch INTEGER NOT NULL,
+                        roster TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1))
+                    )
+                    """)
+                _ = self._connection.execute("""
+                    CREATE TABLE staged_membership (
+                        group_id TEXT PRIMARY KEY, publication BLOB NOT NULL, snapshot BLOB NOT NULL
+                    )
+                    """)
+                _ = self._connection.execute("""
+                    CREATE TABLE applied_membership_delivery (delivery_id TEXT PRIMARY KEY)
+                    """)
+            _ = self._connection.execute("""CREATE TABLE chat_epoch (
+                gid TEXT, epoch INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(gid,epoch))""")
+            _ = self._connection.execute("""CREATE TABLE chat_entry (
+                gid TEXT, mid TEXT, epoch INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL,
+                metadata BLOB NOT NULL, ciphertext BLOB NOT NULL, idx INTEGER, PRIMARY KEY(gid,mid),
+                UNIQUE(gid,idx))""")
+            _ = self._connection.execute("CREATE UNIQUE INDEX pending_chat ON chat_entry(gid) WHERE idx IS NULL")
+            _ = self._connection.execute("PRAGMA user_version = 5")
 
     def load_identity(self) -> LocalIdentity | None:
         cursor = self._connection.execute("""
@@ -362,6 +372,42 @@ class ClientStateStore:
                 )
             if finish_stage:
                 _ = self._connection.execute("DELETE FROM staged_membership WHERE group_id = ?", (group_id,))
+
+    def chat_snapshot(self, gid: str, epoch: int) -> bytes | None:
+        row = cast(tuple[bytes] | None, self._connection.execute(
+            "SELECT snapshot FROM chat_epoch WHERE gid=? AND epoch=?", (gid, epoch)).fetchone())
+        return row[0] if row else None
+
+    def chat_entries(self, gid: str) -> list[ChatEntry]:
+        rows = cast(list[tuple[str, int, str, str, bytes, bytes, int | None]], self._connection.execute(
+            "SELECT mid,epoch,sender,body,metadata,ciphertext,idx FROM chat_entry WHERE gid=? ORDER BY idx IS NULL,idx",
+            (gid,)).fetchall())
+        return [ChatEntry(UUID(mid), ApplicationMessage(gid, epoch, metadata, ciphertext), sender, body, idx)
+                for mid, epoch, sender, body, metadata, ciphertext, idx in rows]
+
+    def save_chat(self, entry: ChatEntry, before: bytes | None, after: bytes) -> None:
+        packet = entry.packet
+        gid = packet.group_id
+        with self._connection:
+            _ = self._connection.execute("BEGIN IMMEDIATE")
+            if self.chat_snapshot(gid, packet.epoch) != before:
+                raise ValueError("Chat advanced in another window. Sync and retry.")
+            membership = self.load_membership(gid)
+            applied_epoch = membership.epoch if membership else 0
+            if applied_epoch != packet.epoch or (membership and not membership.active):
+                raise ValueError("Group membership advanced. Sync and retry.")
+            _ = self._connection.execute("INSERT INTO chat_entry VALUES(?,?,?,?,?,?,?,?)",
+                (gid,str(entry.id),packet.epoch,entry.sender,entry.body,packet.encrypted_sender_data,packet.ciphertext,entry.index))
+            _ = self._connection.execute("INSERT OR REPLACE INTO chat_epoch VALUES(?,?,?)", (gid,packet.epoch,after))
+
+    def confirm_chat(self, entry: ChatEntry, index: int) -> None:
+        with self._connection:
+            changed = self._connection.execute(
+                "UPDATE chat_entry SET idx=? WHERE gid=? AND mid=? AND epoch=? AND metadata=? AND ciphertext=? AND (idx IS NULL OR idx=?)",
+                (index, entry.packet.group_id, str(entry.id), entry.packet.epoch,
+                 entry.packet.encrypted_sender_data, entry.packet.ciphertext, index))
+            if changed.rowcount != 1:
+                raise ValueError("The archived message differs from the saved envelope.")
 
     def close(self) -> None:
         self._connection.close()
