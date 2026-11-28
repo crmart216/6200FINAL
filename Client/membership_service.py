@@ -1,5 +1,6 @@
 """Stage founder operations and apply the durable membership inbox."""
 
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -12,7 +13,7 @@ from Security.services.group_services.group_service_helpers.group_state_codec im
 from Security.services.group_services.group_service_helpers.welcome_service import WelcomeService
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 
-from .api_client import ApiClient
+from .api_client import ApiClient, ApiClientError
 from .membership_codec import decode_commit, decode_state, decode_welcome, encode_commit, encode_state, encode_welcome
 from .models.local_group import LocalGroup
 from .models.local_identity import LocalIdentity
@@ -29,6 +30,17 @@ class MembershipService:
         self._api: ApiClient = api
         self._groups: GroupService = groups
         self._packages: KeyPackageService = packages
+        self.before_advance: Callable[[LocalIdentity, str, str], ManagedGroupState] | None = None
+
+    def rotate(self, identity: LocalIdentity, token: str, state: ManagedGroupState, roster: LeafRoster) -> None:
+        if self._store.load_staged_membership(state.group_id) is not None:
+            raise ValueError("A membership publication is already staged. Sync before rotating.")
+        result = self._groups.rotate_epoch(self._user(identity), state)
+        payload = encode_commit(result.commit)
+        peers = [peer for peer in roster[1:] if peer is not None] or [identity.profile.id]
+        deliveries = tuple(MembershipArtifact(uuid4(), peer, "rotation", payload) for peer in peers)
+        publication = MembershipPublication(state.group_id, result.state.epoch, roster, None, deliveries)
+        self._stage_and_publish(identity, token, publication, result.state)
 
     @staticmethod
     def _user(identity: LocalIdentity) -> User:
@@ -139,26 +151,33 @@ class MembershipService:
         ):
             raise ValueError("The staged membership does not match the local group.")
         self._api.publish_membership(token, publication)
+        if self.before_advance is not None:
+            _ = self.before_advance(identity, token, publication.group_id)
         self._store.apply_membership(
             LocalGroup(group.summary, operation.snapshot, "confirmed"),
             AppliedMembership(publication.epoch, publication.roster), identity.profile.id,
             previous_epoch=publication.epoch - 1, finish_stage=True,
+            delivery_id=next((item.delivery_id for item in publication.deliveries
+                              if item.recipient_user_id == identity.profile.id), None),
         )
 
     def sync(self, identity: LocalIdentity, token: str) -> MembershipSyncResult:
+        applied = deferred = 0
         for stage in self._store.list_staged_memberships():
-            self._publish(identity, token, stage)
+            try:
+                self._publish(identity, token, stage)
+            except (ApiClientError, ValueError):
+                deferred += 1
         deliveries = sorted(self._api.membership_inbox(token), key=lambda item: (item.group.id, item.epoch))
         directory: dict[str, bytes] | None = None
-        applied = deferred = 0
         for item in deliveries:
             delivery_id = item.artifact.delivery_id
             if item.artifact.recipient_user_id != identity.profile.id:
                 raise ValueError("A membership delivery belongs to a different user.")
+            current = self._store.load_membership(item.group.id)
             if self._store.membership_delivery_applied(delivery_id):
                 self._api.acknowledge_membership(token, delivery_id)
                 continue
-            current = self._store.load_membership(item.group.id)
             if item.artifact.kind == "welcome":
                 ready = current is None or (not current.active and current.epoch < item.epoch)
             else:
@@ -170,7 +189,7 @@ class MembershipService:
                 directory = self._directory(token)
             try:
                 self._apply(identity, token, item, current, directory or {})
-            except (ValueError, KeyError, IndexError, TypeError, InvalidSignature, InvalidTag):
+            except (ApiClientError, ValueError, KeyError, IndexError, TypeError, InvalidSignature, InvalidTag):
                 deferred += 1
                 continue
             self._api.acknowledge_membership(token, delivery_id)
@@ -193,8 +212,10 @@ class MembershipService:
                 expected = tuple(None if peer == identity.profile.id else peer for peer in roster)
                 if item.artifact.payload or item.invitation_id is not None or expected != item.roster:
                     raise ValueError("Invalid removal notification.")
-                snapshot = group.snapshot
+                snapshot = b""
             else:
+                if self.before_advance is not None:
+                    state = self.before_advance(identity, token, item.group.id)
                 state = self._apply_commit(item, state, roster, directory)
                 snapshot = encode_state(state, item.roster)
         self._store.apply_membership(
@@ -239,7 +260,12 @@ class MembershipService:
         if commit.sender_leaf_index != 0:
             raise ValueError("Membership Commit was not signed by the founder.")
         proposal, = commit.proposals
-        if proposal.action == "add":
+        if (proposal.action == "rotate") != (item.artifact.kind == "rotation"):
+            raise ValueError("Membership delivery has the wrong commit action.")
+        if proposal.action == "rotate":
+            if item.roster != roster or item.invitation_id is not None:
+                raise ValueError("Rotation changed the membership roster.")
+        elif proposal.action == "add":
             if len(item.roster) != len(roster) + 1 or item.roster[:-1] != roster or item.invitation_id is None:
                 raise ValueError("Invalid Add leaf roster.")
             peer, package = item.roster[-1], proposal.invitee

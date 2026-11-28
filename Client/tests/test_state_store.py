@@ -29,7 +29,7 @@ def test_creates_database_and_schema_in_new_directory(tmp_path: Path) -> None:
     database = state_dir / "client.sqlite"
     assert database.is_file()
     with closing(sqlite3.connect(database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
 
 
 def test_pending_identity_survives_reopen(tmp_path: Path, identity: LocalIdentity) -> None:
@@ -128,14 +128,14 @@ def test_unsupported_schema_version_is_rejected(tmp_path: Path, identity: LocalI
 
     database = tmp_path / "client.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
-        _ = connection.execute("PRAGMA user_version = 6")
+        _ = connection.execute("PRAGMA user_version = 7")
 
-    with pytest.raises(RuntimeError, match="Unsupported client database schema version: 6"):
+    with pytest.raises(RuntimeError, match="Unsupported client database schema version: 7"):
         with closing(ClientStateStore(tmp_path)):
             pytest.fail("An unsupported database opened successfully.")
 
     with closing(sqlite3.connect(database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
         assert connection.execute("SELECT user_id FROM local_identity").fetchone() == (identity.profile.id,)
 
 

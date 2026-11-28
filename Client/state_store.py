@@ -38,9 +38,9 @@ class ClientStateStore:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             row = cast(tuple[int], self._connection.execute("PRAGMA user_version").fetchone())
             version = row[0]
-            if version == 5:
+            if version == 6:
                 return
-            if version not in (0, 1, 2, 3, 4):
+            if version not in (0, 1, 2, 3, 4, 5):
                 raise RuntimeError(f"Unsupported client database schema version: {version}")
             if version == 0:
                 _ = self._connection.execute("""
@@ -93,14 +93,18 @@ class ClientStateStore:
                 _ = self._connection.execute("""
                     CREATE TABLE applied_membership_delivery (delivery_id TEXT PRIMARY KEY)
                     """)
-            _ = self._connection.execute("""CREATE TABLE chat_epoch (
-                gid TEXT, epoch INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(gid,epoch))""")
-            _ = self._connection.execute("""CREATE TABLE chat_entry (
-                gid TEXT, mid TEXT, epoch INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL,
-                metadata BLOB NOT NULL, ciphertext BLOB NOT NULL, idx INTEGER, PRIMARY KEY(gid,mid),
-                UNIQUE(gid,idx))""")
-            _ = self._connection.execute("CREATE UNIQUE INDEX pending_chat ON chat_entry(gid) WHERE idx IS NULL")
-            _ = self._connection.execute("PRAGMA user_version = 5")
+            if version < 5:
+                _ = self._connection.execute("""CREATE TABLE chat_epoch (
+                    gid TEXT, epoch INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(gid,epoch))""")
+                _ = self._connection.execute("""CREATE TABLE chat_entry (
+                    gid TEXT, mid TEXT, epoch INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL,
+                    metadata BLOB NOT NULL, ciphertext BLOB NOT NULL, idx INTEGER, PRIMARY KEY(gid,mid),
+                    UNIQUE(gid,idx))""")
+                _ = self._connection.execute("CREATE UNIQUE INDEX pending_chat ON chat_entry(gid) WHERE idx IS NULL")
+            _ = self._connection.execute("ALTER TABLE chat_entry ADD COLUMN replaces TEXT")
+            _ = self._connection.execute("DROP INDEX pending_chat")
+            _ = self._connection.execute("CREATE UNIQUE INDEX chat_replacement ON chat_entry(gid,replaces)")
+            _ = self._connection.execute("PRAGMA user_version = 6")
 
     def load_identity(self) -> LocalIdentity | None:
         cursor = self._connection.execute("""
@@ -366,6 +370,9 @@ class ClientStateStore:
                 """,
                 (group_id, user_id, membership.epoch, dumps(membership.roster), membership.active),
             )
+            # Retire previous secrets when the replacement state is committed.
+            _ = self._connection.execute("DELETE FROM chat_epoch WHERE gid=? AND epoch<?",
+                                         (group_id, membership.epoch))
             if delivery_id is not None:
                 _ = self._connection.execute(
                     "INSERT INTO applied_membership_delivery VALUES (?)", (str(delivery_id),)
@@ -378,12 +385,16 @@ class ClientStateStore:
             "SELECT snapshot FROM chat_epoch WHERE gid=? AND epoch=?", (gid, epoch)).fetchone())
         return row[0] if row else None
 
-    def chat_entries(self, gid: str) -> list[ChatEntry]:
-        rows = cast(list[tuple[str, int, str, str, bytes, bytes, int | None]], self._connection.execute(
-            "SELECT mid,epoch,sender,body,metadata,ciphertext,idx FROM chat_entry WHERE gid=? ORDER BY idx IS NULL,idx",
-            (gid,)).fetchall())
-        return [ChatEntry(UUID(mid), ApplicationMessage(gid, epoch, metadata, ciphertext), sender, body, idx)
-                for mid, epoch, sender, body, metadata, ciphertext, idx in rows]
+    def chat_entries(self, gid: str, *, include_replaced: bool = False) -> list[ChatEntry]:
+        rows = cast(list[tuple[str, int, str, str, bytes, bytes, int | None, str | None]], self._connection.execute(
+            """SELECT mid,epoch,sender,body,metadata,ciphertext,idx,replaces FROM chat_entry AS entry
+               WHERE gid=? AND (? OR NOT EXISTS (
+                   SELECT 1 FROM chat_entry AS successor WHERE successor.gid=entry.gid AND successor.replaces=entry.mid
+               )) ORDER BY idx IS NULL,idx""",
+            (gid, include_replaced)).fetchall())
+        return [ChatEntry(UUID(mid), ApplicationMessage(gid, epoch, metadata, ciphertext), sender, body, idx,
+                          UUID(replaces) if replaces else None)
+                for mid, epoch, sender, body, metadata, ciphertext, idx, replaces in rows]
 
     def save_chat(self, entry: ChatEntry, before: bytes | None, after: bytes) -> None:
         packet = entry.packet
@@ -396,8 +407,17 @@ class ClientStateStore:
             applied_epoch = membership.epoch if membership else 0
             if applied_epoch != packet.epoch or (membership and not membership.active):
                 raise ValueError("Group membership advanced. Sync and retry.")
-            _ = self._connection.execute("INSERT INTO chat_entry VALUES(?,?,?,?,?,?,?,?)",
-                (gid,str(entry.id),packet.epoch,entry.sender,entry.body,packet.encrypted_sender_data,packet.ciphertext,entry.index))
+            if entry.index is None:
+                pending = [item for item in self.chat_entries(gid) if item.index is None]
+                if entry.replaces is None:
+                    if pending:
+                        raise ValueError("Retry the pending message before sending another.")
+                elif (len(pending) != 1 or pending[0].id != entry.replaces
+                      or pending[0].packet.epoch >= packet.epoch):
+                    raise ValueError("The pending message changed before recovery.")
+            _ = self._connection.execute("INSERT INTO chat_entry VALUES(?,?,?,?,?,?,?,?,?)",
+                (gid, str(entry.id), packet.epoch, entry.sender, entry.body, packet.encrypted_sender_data,
+                 packet.ciphertext, entry.index, str(entry.replaces) if entry.replaces else None))
             _ = self._connection.execute("INSERT OR REPLACE INTO chat_epoch VALUES(?,?,?)", (gid,packet.epoch,after))
 
     def confirm_chat(self, entry: ChatEntry, index: int) -> None:

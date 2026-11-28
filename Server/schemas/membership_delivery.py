@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from .public_key_package import Binary
 
-DeliveryKind = Literal["commit", "welcome", "removed"]
+DeliveryKind = Literal["commit", "welcome", "removed", "rotation"]
 
 
 class MembershipDeliveryDraft(BaseModel):

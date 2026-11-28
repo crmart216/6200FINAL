@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from Server.core.config import DemoIdentity
 from Server.core.database import Base
-from Server.models import ApiCredential, ChatGroup, GroupEpoch, GroupInvitation, KeyPackage, User
+from Server.models import ApiCredential, ChatGroup, GroupEpoch, GroupInvitation, KeyPackage, MembershipDelivery, Message, User
 from Server.tools.backfill_api_credentials import BackfillConflict, BackfillCounts, backfill
 
 INITIAL = "0001_initial_schema"
@@ -218,3 +218,51 @@ def test_duplicate_token_digest_is_rejected(migrated: Engine) -> None:
         _ = db.execute(insert(ApiCredential).values(user_id="alice", token_digest=b"x" * 32))
         with pytest.raises(IntegrityError, match="uq_api_credentials_token_digest"), db.begin_nested():
             _ = db.execute(insert(ApiCredential).values(user_id="bob", token_digest=b"x" * 32))
+
+
+
+def test_upgrade_delivery_schema_preserves_data_and_ordered_json(migration_engine: Engine) -> None:
+    invitation_id, message_id, delivery_id = uuid4(), uuid4(), uuid4()
+    now = datetime.now(UTC)
+    with migration_engine.begin() as conn:
+        command.upgrade(config(conn), SIGNUP)
+        _ = conn.execute(insert(User), [
+            {"user_id": name, "display_name": name.title(), "websocket_url": "ws://example.test",
+             "signing_public_key": b"k" * 32}
+            for name in ("alice", "bob", "charlie")
+        ])
+        _ = conn.execute(insert(ChatGroup).values(
+            group_id="preserved", group_name="Preserved", founder_user_id="alice", next_transcript_index=2,
+        ))
+        _ = conn.execute(insert(GroupEpoch), [
+            {"group_id": "preserved", "epoch": epoch} for epoch in (0, 1)
+        ])
+        _ = conn.execute(insert(GroupInvitation).values(
+            invitation_id=invitation_id, group_id="preserved", inviter_user_id="alice", invitee_user_id="bob",
+            created_at=now, expires_at=now + timedelta(hours=1), status="pending",
+        ))
+        _ = conn.execute(insert(Message).values(
+            group_id="preserved", message_id=message_id, epoch=0, transcript_index=1,
+            encrypted_sender_data=b"metadata", ciphertext=b"ciphertext",
+        ))
+    with migration_engine.begin() as conn:
+        command.upgrade(config(conn), HEAD)
+        assert MigrationContext.configure(conn).get_current_revision() == HEAD
+
+    with Session(migration_engine) as db, db.begin():
+        assert list(db.scalars(select(User.display_name).order_by(User.user_id))) == ["Alice", "Bob", "Charlie"]
+        group = db.get_one(ChatGroup, "preserved")
+        assert (group.group_name, group.founder_user_id, group.next_transcript_index) == ("Preserved", "alice", 2)
+        invitation = db.get_one(GroupInvitation, invitation_id)
+        assert (invitation.inviter_user_id, invitation.invitee_user_id, invitation.status) == ("alice", "bob", "pending")
+        assert invitation.expires_at == now + timedelta(hours=1)
+        message = db.get_one(Message, ("preserved", message_id))
+        assert (message.epoch, message.transcript_index, message.encrypted_sender_data, message.ciphertext) == (
+            0, 1, b"metadata", b"ciphertext",
+        )
+        db.add(MembershipDelivery(
+            delivery_id=delivery_id, group_id="preserved", epoch=1, recipient_user_id="charlie",
+            kind="commit", payload=b"opaque", leaf_user_ids=["alice", None, "charlie"],
+        ))
+    with Session(migration_engine) as fresh:
+        assert fresh.get_one(MembershipDelivery, delivery_id).leaf_user_ids == ["alice", None, "charlie"]

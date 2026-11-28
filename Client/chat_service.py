@@ -1,5 +1,6 @@
 """Use the ciphertext archive with the currently applied local epoch."""
 
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -40,43 +41,102 @@ class ChatService:
         return restored, roster, saved
 
     def send(self, identity: LocalIdentity, token: str, group_id: str, body: str) -> ChatEntry:
-        state, roster, before = self._load(identity, group_id)
         if not body.strip():
             raise ValueError("Enter a message.")
         if any(entry.index is None for entry in self._store.chat_entries(group_id)):
             raise ValueError("Retry the pending message before sending another.")
-        if state.rotation_due:
-            raise ValueError("Epoch rotation is required before sending another message.")
+        return self._send(identity, token, group_id, body)
+
+    def _send(self, identity: LocalIdentity, token: str, group_id: str, body: str, replaces: UUID | None = None) -> ChatEntry:
+        state, roster, before = self._load(identity, group_id)
+        status = self._api.archive_status(token, group_id, state.epoch)
+        if status.active_epoch != state.epoch:
+            raise ValueError("A newer epoch is published. Sync before sending.")
+        if status.full or state.rotation_due:
+            raise ValueError("Epoch rotation is required. Sync to publish or wait for the founder.")
         signer = User(identity.profile.id, identity.profile.display_name,
                       Ed25519PrivateKey.from_private_bytes(identity.signing_private_key))
         packet = self._messages.encrypt(signer, state, body)
-        entry = ChatEntry(uuid4(), packet, identity.profile.id, body, None)
+        entry = ChatEntry(uuid4(), packet, identity.profile.id, body, None, replaces)
         self._store.save_chat(entry, before, encode_state(state, roster))
         return self._upload(token, entry)
 
     def retry(self, identity: LocalIdentity, token: str, group_id: str, message_id: UUID) -> ChatEntry:
-        state, _, _ = self._load(identity, group_id)
-        for entry in self._store.chat_entries(group_id):
+        _ = self._membership.load(identity, group_id)
+        for entry in self._store.chat_entries(group_id, include_replaced=True):
             if entry.id == message_id and entry.sender == identity.profile.id:
                 if entry.index is not None:
                     return entry
-                if entry.packet.epoch != state.epoch:
-                    raise ValueError("The pending message requires an earlier epoch.")
                 return self._upload(token, entry)
         raise ValueError("Unknown outgoing message.")
+
+    def recover(self, identity: LocalIdentity, token: str, group_id: str, message_id: UUID) -> ChatEntry:
+        # Resolve ambiguous receipts using the immutable old envelope first.
+        entries = self._store.chat_entries(group_id, include_replaced=True)
+        successors = {entry.replaces: entry.id for entry in entries if entry.replaces is not None}
+        while message_id in successors:
+            message_id = successors[message_id]
+        try:
+            return self.retry(identity, token, group_id, message_id)
+        except ApiHttpError as error:
+            if error.archive_rejection != "epoch-closed":
+                raise
+        for entry in entries:
+            if entry.id == message_id and entry.sender == identity.profile.id and entry.index is None:
+                state, _, _ = self._load(identity, group_id)
+                if state.epoch <= entry.packet.epoch:
+                    raise ValueError("Apply the newer epoch before recovering this send.")
+                return self._send(identity, token, group_id, entry.body, entry.id)
+        raise ValueError("The pending send was already replaced.")
 
     def _upload(self, token: str, entry: ChatEntry) -> ChatEntry:
         receipt = self._api.upload_message(token, entry.id, entry.packet)
         self._store.confirm_chat(entry, receipt.index)
-        return ChatEntry(entry.id, entry.packet, entry.sender, entry.body, receipt.index)
+        return replace(entry, index=receipt.index)
 
     def history(self, identity: LocalIdentity, group_id: str) -> tuple[ChatEntry, ...]:
         _ = self._membership.load(identity, group_id)
         return tuple(self._store.chat_entries(group_id))
 
-    def sync(self, identity: LocalIdentity, token: str, group_id: str) -> ChatSync:
+    def drain_closed_epoch(self, identity: LocalIdentity, token: str, group_id: str) -> ManagedGroupState:
         state, _, _ = self._load(identity, group_id)
-        known = {entry.id: entry for entry in self._store.chat_entries(group_id)}
+        boundary = self._api.archive_status(token, group_id, state.epoch)
+        if boundary.active_epoch <= state.epoch:
+            raise ValueError("Cannot advance until the prior archive epoch closes.")
+        result = self._sync_epoch(identity, token, group_id)
+        state, _, _ = self._load(identity, group_id)
+        if self._accepted_local(group_id, state.epoch) != boundary.accepted or (
+            result.missing_generation or result.invalid or result.missing_packet
+        ):
+            raise ValueError("Waiting for missing messages in the closing epoch.")
+        return state
+
+    def _accepted_local(self, group_id: str, epoch: int) -> int:
+        return sum(entry.index is not None and entry.packet.epoch == epoch
+                   for entry in self._store.chat_entries(group_id))
+
+    def sync(self, identity: LocalIdentity, token: str, group_id: str) -> ChatSync:
+        before = self._accepted_messages(group_id, identity.profile.id)
+        membership = self._membership.sync(identity, token)
+        result = self._sync_epoch(identity, token, group_id)
+        state, roster, _ = self._load(identity, group_id)
+        status = self._api.archive_status(token, group_id, state.epoch)
+        waiting = status.active_epoch == state.epoch and status.full and state.own_leaf_index != 0
+        if (status.active_epoch == state.epoch and status.full and state.own_leaf_index == 0
+                and self._accepted_local(group_id, state.epoch) == status.accepted
+                and not result.invalid and not result.missing_generation and not result.missing_packet
+                and self._store.load_staged_membership(group_id) is None):
+            self._membership.rotate(identity, token, state, roster)
+            result = self._sync_epoch(identity, token, group_id)
+        return replace(result, received=len(self._accepted_messages(group_id, identity.profile.id) - before),
+                       deferred_membership=membership.deferred, waiting_for_founder=waiting)
+
+    def _accepted_messages(self, group_id: str, local_user: str) -> set[UUID]:
+        return {entry.id for entry in self._store.chat_entries(group_id) if entry.index is not None and entry.sender != local_user}
+
+    def _sync_epoch(self, identity: LocalIdentity, token: str, group_id: str) -> ChatSync:
+        state, _, _ = self._load(identity, group_id)
+        known = {entry.id: entry for entry in self._store.chat_entries(group_id, include_replaced=True)}
         pending: list[ArchiveEntry] = []
         other_epoch: list[UUID] = []
         invalid: list[UUID] = []

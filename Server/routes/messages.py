@@ -3,9 +3,10 @@ from contextlib import contextmanager
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, HTTPException, Path
+from fastapi import APIRouter, Body, HTTPException, Path, Query
 
 from ..schemas.archive_receipt import ArchiveReceipt
+from ..schemas.archive_status import ArchiveStatus
 from ..schemas.archived_message_response import ArchivedMessageResponse
 from ..schemas.encrypted_message_upload import EncryptedMessageUpload
 from ..schemas.transcript_entry import TranscriptEntry
@@ -26,6 +27,10 @@ def archive_errors() -> Generator[None, None, None]:
     with group_errors():
         try:
             yield
+        except archive.ArchiveFull:
+            raise HTTPException(409, "The active epoch is full", headers={"X-Archive-Rejection": "epoch-full"}) from None
+        except archive.ArchiveClosed:
+            raise HTTPException(409, "The message epoch has closed", headers={"X-Archive-Rejection": "epoch-closed"}) from None
         except archive.ArchiveNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
 
@@ -61,6 +66,16 @@ def transcript(
     """Current members see entries from their own epochs in ascending order with original indices."""
     with archive_errors():
         return archive.transcript(db, group_id, caller.user_id)
+
+
+@router.get("/{group_id}/messages/status", responses={403: {"description": "Epoch membership required"},
+                                                     404: {"description": "Unknown group"}})
+def status(
+    group_id: GroupId, caller: Caller, db: Database,
+    epoch: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
+) -> ArchiveStatus:
+    with archive_errors():
+        return archive.status(db, group_id, caller.user_id, epoch)
 
 
 @router.get("/{group_id}/messages/{message_ref}", summary="Retrieve ciphertext by transcript index",

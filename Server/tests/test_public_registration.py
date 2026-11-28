@@ -94,11 +94,18 @@ def test_new_token_authenticates_and_challenge_is_single_use(client: TestClient,
     assert created.json()["user"] == profile
     directory = client.get("/api/users", headers={"Authorization": f"Bearer {token}"})
     assert directory.status_code == 200 and directory.json() == [profile]
+    for headers in ({}, {"Authorization": f"Bearer {token}-altered"}, {"Authorization": f"Basic {token}"}):
+        unauthorized = client.get("/api/users", headers=headers)
+        assert unauthorized.status_code == 401
+        assert unauthorized.headers["WWW-Authenticate"] == "Bearer"
     with Session(engine) as db:
         credential = db.get_one(ApiCredential, "alice-é")
         assert credential.token_digest == sha256(token.encode()).digest()
         assert db.get_one(RegistrationChallenge, UUID(request["challenge_id"])).consumed_at is not None
     assert client.post(SIGNUP, json=request).status_code == 422
+    with Session(engine) as db:
+        assert list(db.scalars(select(User.user_id))) == ["alice-é"]
+        assert list(db.scalars(select(ApiCredential.user_id))) == ["alice-é"]
 
 
 @pytest.mark.parametrize("engine", ["postgres"], indirect=True)
@@ -125,16 +132,25 @@ def test_expiry_and_pruning_preserve_live_challenges(client: TestClient, engine:
     key = Ed25519PrivateKey.generate()
     expired = signed_request(client, key)
     live = signed_request(client, key)
+
     with Session(engine) as db, db.begin():
         row = db.get_one(RegistrationChallenge, UUID(expired["challenge_id"]))
         row.created_at = datetime.now(UTC) - timedelta(minutes=10)
         row.expires_at = row.created_at + timedelta(minutes=5)
 
     assert client.post(SIGNUP, json=expired).status_code == 422
+
+    with Session(engine) as db:
+        assert db.get(User, "alice") is None
+        assert db.get(ApiCredential, "alice") is None
+
     with Session(engine) as db:
         assert registration.prune_expired(db) == 1
+
+    with Session(engine) as db:
         assert db.get(RegistrationChallenge, UUID(expired["challenge_id"])) is None
         assert db.get(RegistrationChallenge, UUID(live["challenge_id"])) is not None
+
     assert client.post(SIGNUP, json=live).status_code == 201
 
 
@@ -227,3 +243,24 @@ def test_public_endpoints_rate_limit_the_peer(client: TestClient, path: str) -> 
         "Content-Type": "application/json", "X-Forwarded-For": "192.0.2.5",
     })
     assert response.status_code == 429 and response.headers["Retry-After"] == "60"
+
+
+@pytest.mark.parametrize("field, invalid", [
+    ("challenge_id", "not-a-uuid"),
+    ("signing_public_key_b64", b64(bytes(31))),
+    ("proof_signature_b64", b64(bytes(63))),
+    ("websocket_url", "https://example.test"),
+])
+def test_public_signup_validates_request_before_writing(
+    client: TestClient, engine: Engine, field: str, invalid: str,
+) -> None:
+    request = {
+        "user_id": "alice", "display_name": "Alice", "websocket_url": "wss://example.test",
+        "challenge_id": str(uuid4()), "signing_public_key_b64": b64(bytes(32)),
+        "proof_signature_b64": b64(bytes(64)),
+    }
+    response = client.post(SIGNUP, json=request | {field: invalid})
+    assert response.status_code == 422
+    with Session(engine) as db:
+        assert db.scalars(select(User)).all() == []
+        assert db.scalars(select(ApiCredential)).all() == []

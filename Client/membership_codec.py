@@ -250,7 +250,7 @@ def decode_commit(blob: bytes) -> SignedCommit:
         credential, init, leaf, signing, signature = _binary_fields(public, ("credential", "init", "leaf", "signing", "signature"))
         package = PublicKeyPackage(_string(public.get("id")), credential, init, leaf, signing, signature)
     target = data.get("target")
-    if action not in ("add", "remove"):
+    if action not in ("add", "remove", "rotate"):
         raise ValueError("Unsupported membership commit action.")
     proposal = Proposal(group_id, epoch, sender, action, package, None if target is None else _index(target))
     nodes: list[UpdatePathNode] = []
@@ -298,7 +298,7 @@ def decode_publication(blob: bytes) -> MembershipPublication:
     for value in _array(data.get("deliveries")):
         item = _object(value)
         kind = item.get("kind")
-        if kind not in ("commit", "welcome", "removed"):
+        if kind not in ("commit", "welcome", "removed", "rotation"):
             raise ValueError("Invalid membership delivery kind.")
         items.append(MembershipArtifact(
             UUID(_string(item.get("id"))), _string(item.get("recipient")), kind,

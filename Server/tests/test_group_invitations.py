@@ -135,6 +135,9 @@ def test_access_validation_and_legacy_claim_cutover(client: TestClient, engine: 
     assert accept(client, target, package, "alice").status_code == 404
     assert claim(client, target, "bob").status_code == 404
     assert claim(client, target).status_code == 409
+    with Session(engine) as db:
+        pending = db.get_one(GroupInvitation, target)
+        assert pending.status == "pending" and pending.package_id is None and pending.claimed_at is None
     assert client.get(INBOX, headers=auth("bob"), params={"status": "nonsense"}).status_code == 422
     assert accept(client, target, package | {"signature": "AAAA"}).status_code == 422
     assert client.put(f"{INBOX}/{target}/decision", headers=auth("bob"),

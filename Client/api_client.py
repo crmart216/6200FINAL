@@ -13,7 +13,7 @@ import httpx
 from Security.models.key_models.key_package import PublicKeyPackage
 from Security.models.key_models.protocols.application_message import ApplicationMessage
 
-from .chat import ArchiveEntry, ArchiveReceipt
+from .chat import ArchiveEntry, ArchiveReceipt, ArchiveStatus
 from .models.group_summary import GroupSummary
 from .models.membership import MembershipArtifact, MembershipDelivery, MembershipPublication
 from .models.group_registration_result import GroupRegistrationResult
@@ -64,13 +64,14 @@ class ApiHttpError(ApiClientError):
 
     def __init__(
         self, status_code: int, retry_after: str | None, *,
-        directory: bool = False, message: str | None = None,
+        directory: bool = False, message: str | None = None, archive_rejection: str | None = None,
     ) -> None:
         if message is None:
             if directory:
                 message = _DIRECTORY_HTTP_MESSAGES.get(status_code, "The directory request failed.")
             else:
                 message = _HTTP_MESSAGES.get(status_code, "The server returned an unexpected signup status.")
+        self.archive_rejection: str | None = archive_rejection
         super().__init__(f"{message} (HTTP {status_code})", status_code=status_code, retry_after=retry_after)
 
 
@@ -186,7 +187,7 @@ def _membership_items(value: object) -> list[MembershipDelivery]:
         row = _object(entry)
         kind, epoch, leaves = row.get("kind"), row.get("epoch"), row.get("leaf_user_ids")
         if (
-            kind not in ("commit", "welcome", "removed") or type(epoch) is not int or epoch < 1
+            kind not in ("commit", "welcome", "removed", "rotation") or type(epoch) is not int or epoch < 1
             or not isinstance(leaves, list)
         ):
             raise ValueError
@@ -410,12 +411,32 @@ class ApiClient:
         if response.status_code not in allowed_statuses:
             if error_message is None and method == "PUT":
                 error_message = "The group registration request failed."
-            raise ApiHttpError(response.status_code, retry_after, directory=path == "/api/users", message=error_message)
+            raise ApiHttpError(
+                response.status_code, retry_after, directory=path == "/api/users", message=error_message,
+                archive_rejection=response.headers.get("X-Archive-Rejection") if response.status_code == 409 else None,
+            )
 
         try:
             return parse(None if response.status_code == 204 else cast(object, response.json()))
         except ValueError:
             raise ApiMalformedResponseError(response.status_code, retry_after) from None
+
+    def archive_status(self, token: str, group_id: str, epoch: int) -> ArchiveStatus:
+        def parse(value: object) -> ArchiveStatus:
+            data = _object(value)
+            def number(key: str) -> int:
+                item = data.get(key)
+                if type(item) is not int or item < 0:
+                    raise ValueError
+                return item
+
+            result = ArchiveStatus(number("active_epoch"), number("epoch"), number("accepted"), number("limit"))
+            if data.get("group_id") != group_id or result.epoch != epoch or result.active_epoch < epoch or not result.limit:
+                raise ValueError
+            return result
+
+        return self._request("GET", f"/api/groups/{quote(group_id, safe='')}/messages/status?epoch={epoch}",
+                             200, parse, headers={"Authorization": f"Bearer {token}"})
 
     def upload_message(self, token: str, message_id: UUID, packet: ApplicationMessage) -> ArchiveReceipt:
         def parse(value: object) -> ArchiveReceipt:

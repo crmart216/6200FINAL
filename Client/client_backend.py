@@ -53,6 +53,7 @@ class ClientBackend:
         )
 
         self._chat: ChatService = ChatService(state_store, api_client, self._membership)
+        self._membership.before_advance = self._chat.drain_closed_epoch
 
     def get_registered_profile(self) -> UserProfile | None:
         identity = self._state_store.load_identity()
@@ -132,6 +133,10 @@ class ClientBackend:
     def retry_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
         identity, token = self._registered_identity()
         return self._chat.retry(identity, token, group_id, message_id)
+
+    def recover_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        identity, token = self._registered_identity()
+        return self._chat.recover(identity, token, group_id, message_id)
 
     def sync_chat(self, group_id: str) -> ChatSync:
         identity, token = self._registered_identity()

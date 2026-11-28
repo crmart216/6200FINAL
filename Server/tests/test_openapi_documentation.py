@@ -27,6 +27,7 @@ def test_swagger_and_openapi_contract() -> None:
         (users + "/{user_id}/key-packages/{package_id}", "put"): ("Users", {403, 404, 409, 422}),
         (group, "put"): ("Groups", {403, 409, 422}),
         (group + "/epochs/{epoch}", "put"): ("Groups", {403, 404, 409, 422}),
+        (group + "/messages/status", "get"): ("Messages", {403, 404}),
         (group + "/messages", "get"): ("Messages", {403, 404}),
         (archive, "put"): ("Messages", {403, 404, 409, 422}),
         (archive, "get"): ("Messages", {403, 404, 422}),

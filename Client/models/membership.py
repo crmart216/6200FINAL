@@ -4,7 +4,7 @@ from uuid import UUID
 
 from .group_summary import GroupSummary
 
-DeliveryKind = Literal["commit", "welcome", "removed"]
+DeliveryKind = Literal["commit", "welcome", "removed", "rotation"]
 LeafRoster = tuple[str | None, ...]
 
 

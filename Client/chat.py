@@ -11,6 +11,7 @@ class ChatEntry:
     sender: str
     body: str = field(repr=False)
     index: int | None
+    replaces: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,3 +35,17 @@ class ChatSync:
     other_epoch: tuple[UUID, ...]
     invalid: tuple[UUID, ...]
     missing_packet: tuple[UUID, ...]
+    deferred_membership: int = 0
+    waiting_for_founder: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveStatus:
+    active_epoch: int
+    epoch: int
+    accepted: int
+    limit: int
+
+    @property
+    def full(self) -> bool:
+        return self.accepted >= self.limit

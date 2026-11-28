@@ -103,6 +103,12 @@ class Relay:
         path = request.url.path.split("/")[2:]
         method = request.method
 
+        if path[-2:] == ["messages", "status"]:
+            epoch = int(request.url.params["epoch"])
+            return httpx.Response(200, json={"group_id": path[1], "epoch": epoch,
+                "active_epoch": max(self.publications, default=0), "accepted": 0, "limit": 7})
+        if path[-1:] == ["messages"]:
+            return httpx.Response(200, json=[])
         if path == ["users"]:
             return httpx.Response(200, json=[
                 {

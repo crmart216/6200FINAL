@@ -1,10 +1,12 @@
 from uuid import UUID
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
+
+from Security.models.group_models.group_state import EPOCH_MESSAGE_LIMIT
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ..models import ChatGroup, EpochMember, GroupEpoch, GroupInvitation, MembershipDelivery, User
+from ..models import ChatGroup, EpochMember, GroupEpoch, GroupInvitation, MembershipDelivery, Message, User
 from ..schemas.epoch_roster_update import EpochRosterResponse
 from ..schemas.group_registration import GroupResponse
 from ..schemas.membership_delivery import MembershipPublication
@@ -29,6 +31,12 @@ class InvalidRoster(Exception):
 def current_epoch(db: Session, group_id: str) -> int:
     query = select(GroupEpoch.epoch).where(GroupEpoch.group_id == group_id)
     return db.scalars(query.order_by(GroupEpoch.epoch.desc()).limit(1)).one()
+
+
+def archived_count(db: Session, group_id: str, epoch: int) -> int:
+    return db.scalar(select(func.count()).select_from(Message).where(
+        Message.group_id == group_id, Message.epoch == epoch,
+    )) or 0
 
 
 def roster(db: Session, group_id: str, epoch: int) -> list[str]:
@@ -142,7 +150,10 @@ def publish(
                 raise Conflict("This epoch does not add an invited member")
 
             previous = _deliveries(db, group_id, previous_epoch)
-            if membership is None and previous:
+            if membership is None and (previous or (
+                not added and set(members) == previous_members
+                and archived_count(db, group_id, previous_epoch) >= EPOCH_MESSAGE_LIMIT
+            )):
                 raise Conflict("This group requires durable membership delivery")
             store_epoch(db, group_id, epoch, ordered)
             if membership is not None:
@@ -185,11 +196,18 @@ def _queue_membership(
     db: Session, group_id: str, epoch: int, founder: str, previous: list[MembershipDelivery],
     old_members: set[str], members: set[str], invitation_id: UUID | None, publication: MembershipPublication,
 ) -> None:
-    if epoch > 1 and not previous:
-        raise Conflict("The previous epoch has no durable leaf roster")
-    old_leaves = previous[0].leaf_user_ids if previous else [founder]
+    if previous:
+        old_leaves = previous[0].leaf_user_ids
+    else:
+        old_leaves = _historical_leaves(db, group_id, epoch - 1, founder)
     added, removed = members - old_members, old_members - members
-    if len(added) + len(removed) != 1:
+    rotation = any(item.kind == "rotation" for item in publication.deliveries)
+    if rotation:
+        if added or removed or invitation_id is not None:
+            raise InvalidRoster("Rotation must preserve the roster")
+        if archived_count(db, group_id, epoch - 1) < EPOCH_MESSAGE_LIMIT:
+            raise Conflict("The prior archive epoch has not reached the rotation limit")
+    elif len(added) + len(removed) != 1:
         raise InvalidRoster("A membership publication must add or remove exactly one member")
     expected_leaves: list[str | None] = [
         None if user_id is not None and user_id in removed else user_id for user_id in old_leaves
@@ -201,6 +219,10 @@ def _queue_membership(
     eligible = {user_id: "commit" for user_id in old_members & members if user_id != founder}
     eligible.update(dict.fromkeys(added, "welcome"))
     eligible.update(dict.fromkeys(removed, "removed"))
+    if rotation:
+        eligible = dict.fromkeys((members - {founder}) or {founder}, "rotation")
+        if len({item.payload for item in publication.deliveries}) != 1:
+            raise InvalidRoster("Rotation deliveries must carry the same commit")
     supplied = {item.recipient_user_id: item.kind for item in publication.deliveries}
     if supplied != eligible or len(supplied) != len(publication.deliveries):
         raise InvalidRoster("Membership deliveries do not match the eligible recipients")
@@ -223,3 +245,14 @@ def _queue_membership(
     ).all()
     if len(created) != len(rows):
         raise Conflict("Membership delivery ID is already in use")
+
+
+
+def _historical_leaves(db: Session, group_id: str, through_epoch: int, founder: str) -> list[str | None]:
+    leaves: list[str | None] = [founder]
+    for epoch in range(1, through_epoch + 1):
+        members = set(roster(db, group_id, epoch))
+        active = {peer for peer in leaves if peer is not None}
+        leaves = [peer if peer in members else None for peer in leaves]
+        leaves.extend(sorted(members - active))
+    return leaves
