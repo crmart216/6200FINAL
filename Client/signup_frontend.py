@@ -15,6 +15,7 @@ from uuid import UUID
 from .api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
 from .client_backend import GroupStateMismatch
 from .models.group_summary import GroupSummary
+from .models.membership import MembershipSyncResult
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
@@ -41,6 +42,14 @@ class SignupBackend(Protocol):
 
     def respond_to_invitation(self, invitation_id: UUID, decision: InvitationDecision) -> ServerInvitation: ...
 
+    def complete_join(self, invitation_id: UUID) -> None: ...
+
+    def remove_member(self, group_id: str, user_id: str) -> None: ...
+
+    def sync_membership(self) -> MembershipSyncResult: ...
+
+    def group_members(self, group_id: str) -> tuple[str, ...]: ...
+
 
 @dataclass(frozen=True, slots=True)
 class GroupLists:
@@ -58,6 +67,23 @@ class GroupRequest:
 class GroupResult:
     lists: GroupLists | None
     status: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MembershipRequest:
+    action: Literal["members", "join", "remove", "sync"]
+    group_id: str | None
+    invitation_id: UUID | None = None
+    user_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MembershipResult:
+    request: MembershipRequest
+    status: str
+    groups: GroupLists | None = None
+    members: tuple[str, ...] | None = None
+    invitations: tuple[ServerInvitation, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,8 +206,8 @@ class SignupWorker:
     """Open, use, and close a backend on one thread. Results contain only UI data."""
 
     def __init__(self, open_backend: Callable[[], AbstractContextManager[SignupBackend]]) -> None:
-        self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult] = Queue()
-        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | None] = Queue()
+        self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult] = Queue()
+        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest | None] = Queue()
         self._stopping: Event = Event()
         self._thread: Thread = Thread(target=self._run, args=(open_backend,), name="signup", daemon=False)
         self._thread.start()
@@ -202,6 +228,9 @@ class SignupWorker:
         self._requests.put(request)
 
     def respond_to_invitation(self, request: DecisionRequest) -> None:
+        self._requests.put(request)
+
+    def change_membership(self, request: MembershipRequest) -> None:
         self._requests.put(request)
 
     def close(self) -> None:
@@ -231,6 +260,8 @@ class SignupWorker:
                             self.results.put(SignupResult(error=_signup_error(error)))
                     elif isinstance(request, GroupRequest):
                         self.results.put(self._register_group(backend, request))
+                    elif isinstance(request, MembershipRequest):
+                        self.results.put(self._membership(backend, request))
                     elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:
@@ -267,6 +298,45 @@ class SignupWorker:
             return GroupResult(None, f"{status} Could not load local groups.".strip())
         return GroupResult(groups, status)
 
+    def _membership(self, backend: SignupBackend, request: MembershipRequest) -> MembershipResult:
+        status = ""
+        invitations: tuple[ServerInvitation, ...] | None = None
+        try:
+            match request:
+                case MembershipRequest("members", str() as group_id):
+                    return MembershipResult(request, "", members=backend.group_members(group_id))
+                case MembershipRequest("join", _, UUID() as invitation_id):
+                    backend.complete_join(invitation_id)
+                    status = "Join published. The invitee can sync membership."
+                case MembershipRequest("remove", str() as group_id, _, str() as user_id):
+                    backend.remove_member(group_id, user_id)
+                    status = "Member removed."
+                case MembershipRequest("sync"):
+                    result = backend.sync_membership()
+                    status = f"Membership synced. Applied: {result.applied}. Deferred: {result.deferred}."
+                case _:
+                    raise ValueError("Invalid membership action.")
+        except ApiTransportError:
+            status = "Could not reach the server. Use Sync membership to retry."
+        except ApiHttpError:
+            status = "The server rejected membership sync or publication."
+        except Exception:
+            status = "Could not apply membership. Check the saved group and retry sync."
+
+        if request.action == "join" and status.startswith("Join published"):
+            try:
+                invitations = tuple(backend.list_invitations())
+            except Exception:
+                pass
+        groups = self._load_groups(backend).lists
+        members: tuple[str, ...] | None = None
+        if request.group_id is not None:
+            try:
+                members = backend.group_members(request.group_id)
+            except Exception:
+                pass
+        return MembershipResult(request, status, groups, members, invitations)
+
     def _register_group(self, backend: SignupBackend, request: GroupRequest) -> GroupResult:
         try:
             if request.retry:
@@ -299,6 +369,10 @@ class SignupState:
 
     selected_invitation_id: UUID | None = None
     decisions_needing_refresh: frozenset[UUID] = frozenset()
+
+    members: tuple[str, ...] = ()
+    membership_status: str = ""
+    membership_busy: bool = False
 
     def can_decide(self) -> bool:
         invitation_id = self.selected_invitation_id
@@ -360,7 +434,9 @@ class SignupController:
         if self._closed or group_id == self._state.selected_group_id:
             return
         if group_id is None or any(group.id == group_id for group in self._state.groups.confirmed):
-            self._show(replace(self._state, selected_group_id=group_id))
+            self._show(replace(self._state, selected_group_id=group_id, members=()))
+            if group_id is not None:
+                self._worker.change_membership(MembershipRequest("members", group_id))
 
     def select_user(self, user_id: str | None) -> None:
         if self._closed or user_id == self._state.selected_user_id:
@@ -424,6 +500,48 @@ class SignupController:
             decisions_needing_refresh=needs_refresh,
         ))
 
+    def complete_join(self, invitation_id: UUID) -> None:
+        invitation = next((item for item in self._state.outgoing() if item.invitation_id == invitation_id), None)
+        if invitation is not None and invitation.status in ("accepted", "claimed"):
+            self._change_membership(MembershipRequest("join", invitation.group_id, invitation_id))
+
+    def remove_member(self, user_id: str) -> None:
+        profile, group_id = self._state.profile, self._state.selected_group_id
+        if (
+            group_id is not None and profile is not None and user_id != profile.id and user_id in self._state.members
+            and any(group.id == group_id and group.founder_id == profile.id for group in self._state.groups.confirmed)
+        ):
+            self._change_membership(MembershipRequest("remove", group_id, user_id=user_id))
+
+    def sync_membership(self) -> None:
+        self._change_membership(MembershipRequest("sync", self._state.selected_group_id))
+
+    def _change_membership(self, request: MembershipRequest) -> None:
+        if self._closed or self._state.profile is None or self._state.membership_busy:
+            return
+        self._show(replace(self._state, membership_busy=True, membership_status="Working on membership…"))
+        self._worker.change_membership(request)
+
+    def _show_membership(self, result: MembershipResult) -> None:
+        selected = self._state.selected_group_id
+        members = self._state.members
+        if result.request.group_id == selected and result.members is not None:
+            members = result.members
+        if result.request.action == "members":
+            if result.request.group_id == selected and (members != self._state.members or result.status):
+                self._show(replace(self._state, members=members, membership_status=result.status))
+            return
+        groups = result.groups or self._state.groups
+        if not any(group.id == selected for group in groups.confirmed):
+            selected, members = None, ()
+        self._show(replace(
+            self._state, groups=groups, selected_group_id=selected, members=members,
+            membership_status=result.status, membership_busy=False,
+            invitations=self._state.invitations if result.invitations is None else result.invitations,
+        ))
+        if selected is not None and selected != result.request.group_id:
+            self._worker.change_membership(MembershipRequest("members", selected))
+
     def poll(self) -> None:
         if self._closed:
             return
@@ -431,7 +549,9 @@ class SignupController:
             result = self._worker.results.get_nowait()
         except Empty:
             return
-        if isinstance(result, InvitationResult):
+        if isinstance(result, MembershipResult):
+            self._show_membership(result)
+        elif isinstance(result, InvitationResult):
             self._show_invitations(result)
         elif isinstance(result, DirectoryResult):
             if result.error is not None:
@@ -479,8 +599,8 @@ class SignupFrontend:
     def __init__(self, root: tk.Tk, worker: SignupWorker) -> None:
         self._root: tk.Tk = root
         root.title("6200 Group Chat")
-        root.geometry("700x580")
-        root.minsize(560, 460)
+        root.geometry("760x660")
+        root.minsize(600, 570)
         ttk.Style(root).configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
 
         card = ttk.Frame(root, padding=24)
@@ -497,6 +617,15 @@ class SignupFrontend:
         self._status_label: ttk.Label = ttk.Label(card, textvariable=self._status, wraplength=370)
         self._status_label.pack(anchor="w", pady=(10, 0))
 
+        self._membership_bar: ttk.Frame = ttk.Frame(card)
+        self._sync: ttk.Button = ttk.Button(
+            self._membership_bar, text="Sync membership", command=lambda: self._controller.sync_membership(),
+        )
+        self._sync.pack(side="left")
+        self._membership_status: tk.StringVar = tk.StringVar(master=root)
+        ttk.Label(self._membership_bar, textvariable=self._membership_status, wraplength=390).pack(
+            side="left", padx=(8, 0),
+        )
         self._tabs: ttk.Notebook = ttk.Notebook(card)
         groups = ttk.Frame(self._tabs, padding=8)
         self._directory: ttk.Frame = ttk.Frame(self._tabs, padding=8)
@@ -516,6 +645,16 @@ class SignupFrontend:
         self._confirmed.heading("id", text="Group ID")
         self._confirmed.pack(fill="x")
         _ = self._confirmed.bind("<<TreeviewSelect>>", lambda _event: self._select_group())
+        ttk.Label(groups, text="Applied members").pack(anchor="w", pady=(6, 0))
+        self._members: ttk.Combobox = ttk.Combobox(groups, state="readonly")
+        self._members.pack(fill="x")
+        _ = self._members.bind("<<ComboboxSelected>>", lambda _event: self._update_membership_buttons())
+        self._remove_member: ttk.Button = ttk.Button(groups, text="Remove member", command=self._remove_selected_member)
+        self._remove_member.pack(anchor="w", pady=(4, 0))
+        self._shown_members: tuple[str, ...] = ()
+        self._membership_busy: bool = False
+        self._may_remove: bool = False
+        self._ready_joins: frozenset[str] = frozenset()
         ttk.Label(groups, text="Pending registration").pack(anchor="w", pady=(6, 0))
         self._pending: ttk.Treeview = ttk.Treeview(
             groups, columns=("name", "id"), show="headings", height=3, selectmode="browse"
@@ -584,6 +723,11 @@ class SignupFrontend:
         self._decision_hint: tk.StringVar = tk.StringVar(master=root)
         ttk.Label(decisions, textvariable=self._decision_hint).pack(side="left", padx=(8, 0))
         self._outgoing: ttk.Treeview = self._invitation_table(self._invitation_tab, "Outgoing", "To")
+        _ = self._outgoing.bind("<<TreeviewSelect>>", lambda _event: self._update_membership_buttons())
+        self._join: ttk.Button = ttk.Button(
+            self._invitation_tab, text="Complete join", command=self._complete_selected_join,
+        )
+        self._join.pack(anchor="w")
         self._shown_invitations: tuple[ServerInvitation, ...] = ()
         self._invitation_users: tuple[UserProfile, ...] = ()
 
@@ -638,6 +782,46 @@ class SignupFrontend:
         enabled = bool(self._pending.selection()) and not self._group_busy
         _ = self._retry_button.configure(state="normal" if enabled else "disabled")
 
+    def _complete_selected_join(self) -> None:
+        selected = self._outgoing.selection()
+        if selected:
+            self._controller.complete_join(UUID(selected[0]))
+
+    def _remove_selected_member(self) -> None:
+        index = self._members.current()
+        if 0 <= index < len(self._shown_members):
+            self._controller.remove_member(self._shown_members[index])
+
+    def _update_membership_buttons(self) -> None:
+        selected = self._outgoing.selection()
+        may_join = bool(selected) and selected[0] in self._ready_joins
+        _ = self._join.configure(state="normal" if may_join and not self._membership_busy else "disabled")
+        may_remove = self._may_remove and self._members.current() >= 0 and not self._membership_busy
+        _ = self._remove_member.configure(state="normal" if may_remove else "disabled")
+
+    def _render_membership(self, state: SignupState) -> None:
+        profile = state.profile
+        if profile is None:
+            return
+        self._membership_status.set(state.membership_status)
+        self._membership_busy = state.membership_busy
+        self._may_remove = any(
+            group.id == state.selected_group_id and group.founder_id == profile.id for group in state.groups.confirmed
+        )
+        self._ready_joins = frozenset(
+            str(item.invitation_id) for item in state.outgoing() if item.status in ("accepted", "claimed")
+        )
+        members = tuple(user_id for user_id in state.members if user_id != profile.id)
+        if members != self._shown_members:
+            names = {user.id: user.display_name for user in state.users}
+            _ = self._members.configure(values=tuple(
+                f"{names[user_id]} ({user_id})" if user_id in names else user_id for user_id in members
+            ))
+            self._members.set("")
+            self._shown_members = members
+        _ = self._sync.configure(state="disabled" if state.membership_busy else "normal")
+        self._update_membership_buttons()
+
     def _poll(self) -> None:
         self._controller.poll()
         self._poll_id = self._root.after(50, self._poll)
@@ -648,10 +832,12 @@ class SignupFrontend:
         if not state.show_form:
             self._form.pack_forget()
             if state.profile is not None:
+                self._membership_bar.pack(fill="x", pady=(6, 0))
                 self._tabs.pack(fill="x", pady=(12, 0))
                 self._render_groups(state)
                 self._render_directory(state)
                 self._render_invitations(state)
+                self._render_membership(state)
             return
         was_hidden = not self._form.winfo_manager()
         self._form.pack(fill="x", before=self._status_label)
@@ -712,6 +898,7 @@ class SignupFrontend:
             (self._incoming, state.incoming(), True),
             (self._outgoing, state.outgoing(), False),
         ):
+            prior_selection = tree.selection()
             tree.delete(*tree.get_children())
             for item in items:
                 peer = item.inviter_user_id if incoming else item.invitee_user_id
@@ -722,6 +909,8 @@ class SignupFrontend:
                     "", "end", iid=str(item.invitation_id),
                     values=(item.group_name, names.get(peer, peer), status, str(item.invitation_id)),
                 )
+            if prior_selection and tree.exists(prior_selection[0]):
+                tree.selection_set(prior_selection[0])
         if state.selected_invitation_id is not None and self._incoming.exists(str(state.selected_invitation_id)):
             self._incoming.selection_set(str(state.selected_invitation_id))
         self._shown_invitations = state.invitations

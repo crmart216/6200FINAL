@@ -11,6 +11,7 @@ import pytest
 
 from Client.api_client import ApiHttpError, ApiTransportError
 from Client.models.group_summary import GroupSummary
+from Client.models.membership import MembershipSyncResult
 from Client.models.server_invitation import ServerInvitation
 from Client.models.types import InvitationDecision
 from Client.models.user_profile import UserProfile
@@ -39,6 +40,9 @@ class FakeBackend:
         self.invitation_results: Queue[list[ServerInvitation] | Exception] = Queue()
         self.decisions: Queue[tuple[UUID, InvitationDecision]] = Queue()
         self.decision_results: Queue[ServerInvitation | Exception] = Queue()
+        self.members: dict[str, tuple[str, ...]] = {}
+        self.membership_requests: Queue[tuple[str, ...]] = Queue()
+        self.membership_results: Queue[MembershipSyncResult | Exception] = Queue()
 
     @contextmanager
     def open(self) -> Generator["FakeBackend", None, None]:
@@ -108,6 +112,28 @@ class FakeBackend:
         if isinstance(result, Exception):
             raise result
         return result
+
+
+    def complete_join(self, invitation_id: UUID) -> None:
+        self.membership_requests.put(("join", str(invitation_id)))
+        _ = self._membership_result()
+
+    def remove_member(self, group_id: str, user_id: str) -> None:
+        self.membership_requests.put(("remove", group_id, user_id))
+        _ = self._membership_result()
+
+    def sync_membership(self) -> MembershipSyncResult:
+        self.membership_requests.put(("sync",))
+        return self._membership_result()
+
+    def _membership_result(self) -> MembershipSyncResult:
+        result = self.membership_results.get(timeout=3)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def group_members(self, group_id: str) -> tuple[str, ...]:
+        return self.members.get(group_id, ())
 
 
 @contextmanager
@@ -509,3 +535,48 @@ def test_late_decision_result_is_ignored_after_close() -> None:
         count = len(states)
         controller.poll()
         assert len(states) == count
+
+
+
+def test_membership_actions_apply_worker_results_once() -> None:
+    backend = FakeBackend(_PROFILE)
+    accepted = replace(_server_invitation(incoming=False), status="accepted")
+    group = GroupSummary(accepted.group_id, accepted.group_name, _PROFILE.id)
+    backend.group_lists = GroupLists(confirmed=(group,))
+    backend.members[group.id] = (_PROFILE.id,)
+
+    with _start(backend) as (controller, _, states):
+        _ = _poll_next(controller, states)
+        assert backend.membership_requests.empty()
+        controller.select_group(group.id)
+        assert _poll_next(controller, states).members == (_PROFILE.id,)
+        controller.refresh_invitations()
+        backend.invitation_results.put([accepted])
+        _ = _poll_next(controller, states)
+
+        controller.complete_join(accepted.invitation_id)
+        controller.complete_join(accepted.invitation_id)
+        assert backend.membership_requests.get(timeout=3) == ("join", str(accepted.invitation_id))
+        assert states[-1].membership_busy
+        backend.members[group.id] = (_PROFILE.id, accepted.invitee_user_id)
+        backend.invitation_results.put([replace(accepted, status="completed", joined_epoch=1)])
+        backend.membership_results.put(MembershipSyncResult(1, 0))
+        joined = _poll_next(controller, states)
+        assert not joined.membership_busy
+        assert joined.outgoing()[0].status == "completed"
+        assert joined.members == (_PROFILE.id, accepted.invitee_user_id)
+
+        controller.remove_member(accepted.invitee_user_id)
+        controller.sync_membership()
+        assert backend.membership_requests.get(timeout=3) == ("remove", group.id, accepted.invitee_user_id)
+        backend.membership_results.put(ApiTransportError(timed_out=True))
+        failed = _poll_next(controller, states)
+        assert failed.members == joined.members
+        assert "Use Sync membership" in failed.membership_status
+
+        controller.sync_membership()
+        assert backend.membership_requests.get(timeout=3) == ("sync",)
+        backend.members[group.id] = (_PROFILE.id,)
+        backend.membership_results.put(MembershipSyncResult(1, 0))
+        assert _poll_next(controller, states).members == (_PROFILE.id,)
+        assert backend.membership_requests.empty()

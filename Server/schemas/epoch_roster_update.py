@@ -3,10 +3,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from .membership_delivery import MembershipPublication
+
 
 class EpochRosterUpdate(BaseModel):
     member_user_ids: Annotated[list[str], Field(min_length=1)]
     invitation_id: UUID | None = None
+    membership: MembershipPublication | None = None
 
     @field_validator("member_user_ids")
     @classmethod

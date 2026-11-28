@@ -38,6 +38,10 @@ def test_swagger_and_openapi_contract() -> None:
         ("/api/invitations/{invitation_id}/decision", "put"): ("200", {404, 409, 422}),
         ("/api/invitations/{invitation_id}/claim", "post"): ("200", {404, 409, 422}),
     }
+    membership = {
+        ("/api/membership-inbox", "get"): ("Membership", "200", set[int]()),
+        ("/api/membership-inbox/{delivery_id}/ack", "put"): ("Membership", "204", {404, 422}),
+    }
     public = {
         "/api/registration-challenges": {"201", "404", "422", "429"},
         "/api/registrations": {"201", "404", "409", "422", "429"},
@@ -50,7 +54,7 @@ def test_swagger_and_openapi_contract() -> None:
 
     paths = cast(dict[str, dict[str, Operation]], schema.json()["paths"])
     assert {(path, method) for path, item in paths.items() for method in item} == (
-        set(expected) | set(invitations) | {(path, "post") for path in public}
+        set(expected) | set(invitations) | set(membership) | {(path, "post") for path in public}
     )
     for path, statuses in public.items():
         op = paths[path]["post"]
@@ -59,6 +63,7 @@ def test_swagger_and_openapi_contract() -> None:
         assert statuses <= op["responses"].keys()
     protected = {route: (tag, "200", errors) for route, (tag, errors) in expected.items()}
     protected.update({route: ("Invitations", code, errors) for route, (code, errors) in invitations.items()})
+    protected.update(membership)
     for (path, method), (tag, code, errors) in protected.items():
         op = paths[path][method]
         assert op["tags"] == [tag]

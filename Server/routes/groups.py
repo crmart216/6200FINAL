@@ -64,5 +64,5 @@ def publish(
     """
     with group_errors():
         return groups.publish(
-            db, group_id, epoch, caller.user_id, data.member_user_ids, data.invitation_id,
+            db, group_id, epoch, caller.user_id, data.member_user_ids, data.invitation_id, data.membership,
         )

@@ -23,8 +23,9 @@ from Server.models import ApiCredential, ChatGroup, GroupEpoch, GroupInvitation,
 from Server.tools.backfill_api_credentials import BackfillConflict, BackfillCounts, backfill
 
 INITIAL = "0001_initial_schema"
-HEAD = "0002_registration_invites"
-NEW_TABLES = {"registration_challenges", "api_credentials", "group_invitations"}
+SIGNUP = "0002_registration_invites"
+HEAD = "0003_membership_deliveries"
+NEW_TABLES = {"registration_challenges", "api_credentials", "group_invitations", "membership_deliveries"}
 
 
 def config(connection: Connection | None = None) -> Config:
@@ -77,17 +78,19 @@ def test_revision_and_metadata() -> None:
     scripts = ScriptDirectory.from_config(config())
     assert scripts.get_heads() == [HEAD]
     revision = scripts.get_revision(HEAD)
-    assert revision is not None and revision.down_revision == INITIAL
-    assert len(Base.metadata.tables) == 10
+    assert revision is not None and revision.down_revision == SIGNUP
+    signup = scripts.get_revision(SIGNUP)
+    assert signup is not None and signup.down_revision == INITIAL
+    assert len(Base.metadata.tables) == 11
     assert NEW_TABLES <= Base.metadata.tables.keys()
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "existing"])
-def test_upgrade_paths(migration_engine: Engine, existing: bool) -> None:
+@pytest.mark.parametrize("previous", [None, INITIAL, SIGNUP], ids=["fresh", "initial", "signup"])
+def test_upgrade_paths(migration_engine: Engine, previous: str | None) -> None:
     with migration_engine.begin() as conn:
         cfg = config(conn)
-        if existing:
-            command.upgrade(cfg, INITIAL)
+        if previous is not None:
+            command.upgrade(cfg, previous)
             _ = conn.execute(insert(User).values(
                 user_id="alice", display_name="Alice", websocket_url="ws://example.test",
                 signing_public_key=b"k" * 32,
@@ -99,7 +102,7 @@ def test_upgrade_paths(migration_engine: Engine, existing: bool) -> None:
         command.upgrade(cfg, "head")
         assert MigrationContext.configure(conn).get_current_revision() == HEAD
         assert set(inspect(conn).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
-        if existing:
+        if previous is not None:
             assert conn.scalar(select(User.display_name)) == "Alice"
             assert conn.scalar(select(ChatGroup.group_name)) == "Original"
             command.downgrade(cfg, INITIAL)

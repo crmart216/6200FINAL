@@ -1,6 +1,7 @@
 """SQLite persistence for client accounts, groups, and invitation packages."""
 
 import sqlite3
+from json import dumps, loads
 from pathlib import Path
 from typing import cast
 from uuid import UUID
@@ -9,6 +10,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from Security.models.key_models.key_package import PrivateKeyPackage, PublicKeyPackage
 
+from .membership_codec import decode_publication, encode_publication
+from .models.membership import AppliedMembership, StagedMembership
 from .models.group_summary import GroupSummary
 from .models.local_group import GroupStatus, LocalGroup
 from .models.local_identity import LocalIdentity
@@ -33,9 +36,9 @@ class ClientStateStore:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             row = cast(tuple[int], self._connection.execute("PRAGMA user_version").fetchone())
             version = row[0]
-            if version == 3:
+            if version == 4:
                 return
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise RuntimeError(f"Unsupported client database schema version: {version}")
             if version == 0:
                 _ = self._connection.execute("""
@@ -57,22 +60,37 @@ class ClientStateStore:
                         status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed'))
                     )
                     """)
+            if version < 3:
+                _ = self._connection.execute("""
+                    CREATE TABLE local_invitation_package (
+                        user_id TEXT NOT NULL,
+                        invitation_id TEXT NOT NULL,
+                        package_id TEXT NOT NULL UNIQUE,
+                        credential BLOB NOT NULL,
+                        init_public_key BLOB NOT NULL,
+                        leaf_public_key BLOB NOT NULL,
+                        signing_public_key BLOB NOT NULL,
+                        signature BLOB NOT NULL,
+                        init_private_key BLOB NOT NULL,
+                        leaf_private_key BLOB NOT NULL,
+                        PRIMARY KEY (user_id, invitation_id)
+                    )
+                    """)
             _ = self._connection.execute("""
-                CREATE TABLE local_invitation_package (
-                    user_id TEXT NOT NULL,
-                    invitation_id TEXT NOT NULL,
-                    package_id TEXT NOT NULL UNIQUE,
-                    credential BLOB NOT NULL,
-                    init_public_key BLOB NOT NULL,
-                    leaf_public_key BLOB NOT NULL,
-                    signing_public_key BLOB NOT NULL,
-                    signature BLOB NOT NULL,
-                    init_private_key BLOB NOT NULL,
-                    leaf_private_key BLOB NOT NULL,
-                    PRIMARY KEY (user_id, invitation_id)
+                CREATE TABLE applied_membership (
+                    group_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, epoch INTEGER NOT NULL,
+                    roster TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1))
                 )
                 """)
-            _ = self._connection.execute("PRAGMA user_version = 3")
+            _ = self._connection.execute("""
+                CREATE TABLE staged_membership (
+                    group_id TEXT PRIMARY KEY, publication BLOB NOT NULL, snapshot BLOB NOT NULL
+                )
+                """)
+            _ = self._connection.execute("""
+                CREATE TABLE applied_membership_delivery (delivery_id TEXT PRIMARY KEY)
+                """)
+            _ = self._connection.execute("PRAGMA user_version = 4")
 
     def load_identity(self) -> LocalIdentity | None:
         cursor = self._connection.execute("""
@@ -168,10 +186,14 @@ class ClientStateStore:
         cursor = self._connection.execute(
             """
             SELECT group_id, title, founder_id FROM local_group
-            WHERE founder_id = ? AND status = ?
+            WHERE status = ? AND (
+                founder_id = ? OR EXISTS (
+                    SELECT 1 FROM applied_membership a WHERE a.group_id = local_group.group_id AND a.user_id = ? AND a.active = 1
+                )
+            )
             ORDER BY title, group_id
             """,
-            (founder_id, status),
+            (status, founder_id, founder_id),
         )
         rows = cast(list[tuple[str, str, str]], cursor.fetchall())
         return [GroupSummary(group_id, title, owner) for group_id, title, owner in rows]
@@ -264,6 +286,82 @@ class ClientStateStore:
             case _:
                 pass
         raise RuntimeError("Invalid invitation package in the client database.")
+
+    def load_membership(self, group_id: str) -> AppliedMembership | None:
+        row = cast(tuple[int, str, int] | None, self._connection.execute(
+            "SELECT epoch, roster, active FROM applied_membership WHERE group_id = ?", (group_id,)
+        ).fetchone())
+        if row is None:
+            return None
+        epoch, roster, active = row
+        return AppliedMembership(epoch, tuple(cast(list[str | None], loads(roster))), bool(active))
+
+    def load_staged_membership(self, group_id: str) -> StagedMembership | None:
+        row = cast(tuple[bytes, bytes] | None, self._connection.execute(
+            "SELECT publication, snapshot FROM staged_membership WHERE group_id = ?", (group_id,)
+        ).fetchone())
+        return StagedMembership(decode_publication(row[0]), row[1]) if row is not None else None
+
+    def list_staged_memberships(self) -> list[StagedMembership]:
+        rows = cast(list[tuple[bytes, bytes]], self._connection.execute(
+            "SELECT publication, snapshot FROM staged_membership ORDER BY group_id"
+        ).fetchall())
+        return [StagedMembership(decode_publication(publication), snapshot) for publication, snapshot in rows]
+
+    def stage_membership(self, operation: StagedMembership) -> None:
+        publication = operation.publication
+        with self._connection:
+            _ = self._connection.execute("BEGIN IMMEDIATE")
+            applied = self.load_membership(publication.group_id)
+            if (applied.epoch if applied is not None else 0) != publication.epoch - 1:
+                raise ValueError("Local group advanced before membership could be staged.")
+            _ = self._connection.execute(
+                "INSERT INTO staged_membership (group_id, publication, snapshot) VALUES (?, ?, ?)",
+                (publication.group_id, encode_publication(publication), operation.snapshot),
+            )
+
+    def membership_delivery_applied(self, delivery_id: UUID) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM applied_membership_delivery WHERE delivery_id = ?", (str(delivery_id),)
+        ).fetchone() is not None
+
+    def apply_membership(
+        self, group: LocalGroup, membership: AppliedMembership, user_id: str, *,
+        previous_epoch: int | None, delivery_id: UUID | None = None, finish_stage: bool = False,
+    ) -> None:
+        group_id = group.summary.id
+        with self._connection:
+            _ = self._connection.execute("BEGIN IMMEDIATE")
+            if delivery_id is not None and self.membership_delivery_applied(delivery_id):
+                return
+            existing = self.load_group(group_id)
+            applied = self.load_membership(group_id)
+            actual_epoch = applied.epoch if applied else 0 if existing else None
+            if existing is not None and existing.summary != group.summary:
+                raise ValueError("Local group metadata does not match membership.")
+            if actual_epoch != previous_epoch:
+                raise ValueError("Local group changed before membership could be saved.")
+            _ = self._connection.execute(
+                """
+                INSERT INTO local_group (group_id, title, founder_id, snapshot, status)
+                VALUES (?, ?, ?, ?, 'confirmed')
+                ON CONFLICT(group_id) DO UPDATE SET snapshot = excluded.snapshot, status = 'confirmed'
+                """,
+                (group_id, group.summary.name, group.summary.founder_id, group.snapshot),
+            )
+            _ = self._connection.execute(
+                """
+                INSERT INTO applied_membership (group_id, user_id, epoch, roster, active) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(group_id) DO UPDATE SET epoch = excluded.epoch, roster = excluded.roster, active = excluded.active
+                """,
+                (group_id, user_id, membership.epoch, dumps(membership.roster), membership.active),
+            )
+            if delivery_id is not None:
+                _ = self._connection.execute(
+                    "INSERT INTO applied_membership_delivery VALUES (?)", (str(delivery_id),)
+                )
+            if finish_stage:
+                _ = self._connection.execute("DELETE FROM staged_membership WHERE group_id = ?", (group_id,))
 
     def close(self) -> None:
         self._connection.close()

@@ -14,9 +14,11 @@ from Security.services.group_services.key_services.tree_key_service import TreeK
 
 from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
 from .identity import IdentityService
+from .membership_service import MembershipService
 from .models.group_summary import GroupSummary
 from .models.local_group import LocalGroup
 from .models.local_identity import LocalIdentity
+from .models.membership import MembershipSyncResult
 from .models.local_invitation_package import LocalInvitationPackage
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
@@ -44,6 +46,9 @@ class ClientBackend:
         self._websocket_url: str = websocket_url
         self._key_packages: KeyPackageService = KeyPackageService()
         self._groups: GroupService = GroupService(self._key_packages, TreeKeyService())
+        self._membership: MembershipService = MembershipService(
+            self._state_store, self._api_client, self._groups, self._key_packages,
+        )
 
     def get_registered_profile(self) -> UserProfile | None:
         identity = self._state_store.load_identity()
@@ -94,7 +99,27 @@ class ClientBackend:
 
     def restore_group_state(self, group_id: str) -> ManagedGroupState:
         identity, _ = self._registered_identity()
-        return self._decode_group(self._owned_group(group_id, identity), identity)
+        group = self._state_store.load_group(group_id)
+        if group is not None and group.status == "pending" and group.summary.founder_id == identity.profile.id:
+            return self._decode_group(group, identity)
+        return self._membership.load(identity, group_id)[1]
+
+    def complete_join(self, invitation_id: UUID) -> None:
+        identity, token = self._registered_identity()
+        self._membership.complete_join(identity, token, invitation_id)
+
+    def remove_member(self, group_id: str, user_id: str) -> None:
+        identity, token = self._registered_identity()
+        self._membership.remove_member(identity, token, group_id, user_id)
+
+    def sync_membership(self) -> MembershipSyncResult:
+        identity, token = self._registered_identity()
+        return self._membership.sync(identity, token)
+
+    def group_members(self, group_id: str) -> tuple[str, ...]:
+        identity, _ = self._registered_identity()
+        _, _, roster = self._membership.load(identity, group_id)
+        return tuple(user_id for user_id in roster if user_id is not None)
 
     def _registered_identity(self) -> tuple[LocalIdentity, str]:
         identity = self._state_store.load_identity()

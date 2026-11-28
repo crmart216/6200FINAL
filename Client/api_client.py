@@ -1,7 +1,7 @@
 """Synchronous HTTP transport for signup, groups, the user directory, and invitations."""
 
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime
 from math import isfinite
 from typing import TypeVar, cast
@@ -12,6 +12,8 @@ import httpx
 
 from Security.models.key_models.key_package import PublicKeyPackage
 
+from .models.group_summary import GroupSummary
+from .models.membership import MembershipArtifact, MembershipDelivery, MembershipPublication
 from .models.group_registration_result import GroupRegistrationResult
 from .models.registered_user import RegisteredUser
 from .models.registration_challenge import RegistrationChallenge
@@ -174,6 +176,44 @@ def _parse_invitations(value: object) -> list[ServerInvitation]:
     return [_parse_invitation(entry) for entry in cast(list[object], value)]
 
 
+def _membership_items(value: object) -> list[MembershipDelivery]:
+    if not isinstance(value, list):
+        raise ValueError
+    items: list[MembershipDelivery] = []
+    for entry in cast(list[object], value):
+        row = _object(entry)
+        kind, epoch, leaves = row.get("kind"), row.get("epoch"), row.get("leaf_user_ids")
+        if (
+            kind not in ("commit", "welcome", "removed") or type(epoch) is not int or epoch < 1
+            or not isinstance(leaves, list)
+        ):
+            raise ValueError
+        roster: list[str | None] = []
+        for user_id in cast(list[object], leaves):
+            if user_id is not None and not isinstance(user_id, str):
+                raise ValueError
+            roster.append(user_id)
+        artifact = MembershipArtifact(
+            UUID(_text(row, "delivery_id")), _text(row, "recipient_user_id"), kind, _binary(row, "payload"),
+        )
+        group = GroupSummary(_text(row, "group_id"), _text(row, "group_name"), _text(row, "founder_user_id"))
+        invitation = UUID(_text(row, "invitation_id")) if row.get("invitation_id") is not None else None
+        package_id = _text(row, "package_id") if row.get("package_id") is not None else None
+        items.append(MembershipDelivery(artifact, group, epoch, tuple(roster), invitation, package_id))
+    return items
+
+
+def _parse_claim(value: object, invitation_id: UUID) -> PublicKeyPackage:
+    data = _object(value)
+    if UUID(_text(data, "invitation_id")) != invitation_id:
+        raise ValueError
+    package = _object(data.get("key_package"))
+    return PublicKeyPackage(
+        _text(package, "package_id"), _binary(package, "credential"), _binary(package, "init_public_key"),
+        _binary(package, "leaf_public_key"), _binary(package, "signing_public_key"), _binary(package, "signature"),
+    )
+
+
 class ApiClient:
     """Call API endpoints using an HTTP(S) origin without /api."""
 
@@ -286,6 +326,54 @@ class ApiClient:
             error_message="The invitation decision could not be saved.",
         )
 
+    def claim_invitation(self, token: str, invitation_id: UUID) -> PublicKeyPackage:
+        return self._request(
+            "POST", f"/api/invitations/{invitation_id}/claim", 200,
+            lambda value: _parse_claim(value, invitation_id),
+            headers={"Authorization": f"Bearer {token}"}, error_message="Could not claim the approved package.",
+        )
+
+    def publish_membership(self, token: str, publication: MembershipPublication) -> None:
+        members = sorted(user_id for user_id in publication.roster if user_id is not None)
+
+        def parse(value: object) -> None:
+            data = _object(value)
+            epoch = data.get("epoch")
+            if (
+                _text(data, "group_id") != publication.group_id or type(epoch) is not int
+                or epoch != publication.epoch or data.get("member_user_ids") != members
+            ):
+                raise ValueError
+
+        _ = self._request(
+            "PUT", f"/api/groups/{quote(publication.group_id, safe='')}/epochs/{publication.epoch}", 200, parse,
+            headers={"Authorization": f"Bearer {token}"}, error_message="Could not publish membership.",
+            payload={
+                "member_user_ids": members,
+                "invitation_id": str(publication.invitation_id) if publication.invitation_id is not None else None,
+                "membership": {
+                    "leaf_user_ids": publication.roster,
+                    "deliveries": [
+                        {"delivery_id": str(item.delivery_id), "recipient_user_id": item.recipient_user_id,
+                         "kind": item.kind, "payload": _encode_binary(item.payload)}
+                        for item in publication.deliveries
+                    ],
+                },
+            },
+        )
+
+    def membership_inbox(self, token: str) -> list[MembershipDelivery]:
+        return self._request(
+            "GET", "/api/membership-inbox", 200, _membership_items,
+            headers={"Authorization": f"Bearer {token}"}, error_message="Could not sync membership.",
+        )
+
+    def acknowledge_membership(self, token: str, delivery_id: UUID) -> None:
+        _ = self._request(
+            "PUT", f"/api/membership-inbox/{delivery_id}/ack", 204, lambda _: None,
+            headers={"Authorization": f"Bearer {token}"}, error_message="Could not acknowledge membership.",
+        )
+
     def _post(self, path: str, payload: dict[str, str], parse: Callable[[object], _T]) -> _T:
         return self._request("POST", path, 201, parse, payload=payload)
 
@@ -296,7 +384,7 @@ class ApiClient:
         expected_status: int | tuple[int, ...],
         parse: Callable[[object], _T],
         *,
-        payload: Mapping[str, str | Mapping[str, str]] | None = None,
+        payload: object = None,
         headers: dict[str, str] | None = None,
         error_message: str | None = None,
     ) -> _T:
@@ -315,7 +403,7 @@ class ApiClient:
             raise ApiHttpError(response.status_code, retry_after, directory=path == "/api/users", message=error_message)
 
         try:
-            return parse(cast(object, response.json()))
+            return parse(None if response.status_code == 204 else cast(object, response.json()))
         except ValueError:
             raise ApiMalformedResponseError(response.status_code, retry_after) from None
 

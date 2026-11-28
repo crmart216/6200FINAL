@@ -66,6 +66,11 @@ COLUMNS = {
     "api_credentials": {
         "user_id": "TEXT", "token_digest": "BYTEA", "created_at": "TIMESTAMP WITH TIME ZONE",
     },
+    "membership_deliveries": {
+        "delivery_id": "UUID", "group_id": "TEXT", "epoch": "BIGINT", "recipient_user_id": "TEXT",
+        "kind": "TEXT", "payload": "BYTEA", "leaf_user_ids": "JSON", "invitation_id": "UUID",
+        "acknowledged": "BOOLEAN",
+    },
     "group_invitations": {
         "invitation_id": "UUID", "group_id": "TEXT", "inviter_user_id": "TEXT",
         "invitee_user_id": "TEXT", "status": "TEXT", "package_id": "TEXT",
@@ -75,6 +80,7 @@ COLUMNS = {
 }
 
 NULLABLE = {
+    "membership_deliveries": {"invitation_id"},
     "registration_challenges": {"consumed_at"},
     "group_invitations": {"package_id", "claimed_at", "joined_epoch"},
 }
@@ -90,6 +96,7 @@ PRIMARY_KEYS = {
     "registration_challenges": ("challenge_id",),
     "api_credentials": ("user_id",),
     "group_invitations": ("invitation_id",),
+    "membership_deliveries": ("delivery_id",),
 }
 
 EPOCH_REFERENCE = (
@@ -119,6 +126,11 @@ FOREIGN_KEYS: dict[str, set[tuple[tuple[str, str], ...]]] = {
     "messages": {EPOCH_REFERENCE},
     "registration_challenges": set(),
     "api_credentials": {(("user_id", "users.user_id"),)},
+    "membership_deliveries": {
+        EPOCH_REFERENCE,
+        (("recipient_user_id", "users.user_id"),),
+        (("invitation_id", "group_invitations.invitation_id"),),
+    },
     "group_invitations": {
         (("group_id", "chat_groups.group_id"),),
         (("inviter_user_id", "users.user_id"),),
@@ -143,6 +155,7 @@ def test_all_models_use_shared_metadata() -> None:
         models.RegistrationChallenge,
         models.ApiCredential,
         models.GroupInvitation,
+        models.MembershipDelivery,
     )
     for cls in classes:
         assert cls.__table__ is Base.metadata.tables[cls.__tablename__]
@@ -156,7 +169,7 @@ def test_required_columns_and_postgresql_types(name: str) -> None:
 
     python_types = {
         "TEXT": str, "BYTEA": bytes, "BIGINT": int, "UUID": UUID,
-        "TIMESTAMP WITH TIME ZONE": datetime,
+        "TIMESTAMP WITH TIME ZONE": datetime, "JSON": dict, "BOOLEAN": bool,
     }
     for column_name, sql_type in COLUMNS[name].items():
         column = table.c[column_name]
@@ -231,7 +244,7 @@ with patch("psycopg.connect", side_effect=AssertionError("Unexpected DB connecti
     import Server.models
     from Server.core.database import Base
 
-    assert len(Base.metadata.tables) == 10
+    assert len(Base.metadata.tables) == 11
     for table in Base.metadata.sorted_tables:
         assert "CREATE TABLE" in str(CreateTable(table).compile(dialect=dialect()))
 """

@@ -4,6 +4,7 @@ from .epoch_member import EpochMember
 from .group_epoch import GroupEpoch
 from .group_invitation import GroupInvitation
 from .key_package import KeyPackage
+from .membership_delivery import MembershipDelivery
 from .message import Message
 from .package_claim import PackageClaim
 from .registration_challenge import RegistrationChallenge
@@ -17,6 +18,7 @@ __all__ = [
     "EpochMember",
     "GroupEpoch",
     "KeyPackage",
+    "MembershipDelivery",
     "Message",
     "PackageClaim",
     "User",

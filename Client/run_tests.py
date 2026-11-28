@@ -23,6 +23,9 @@ founder and recipient validation, and Tkinter Incoming and Outgoing updates.
 Decision coverage includes version-3 migration, public-only decision payloads,
 restart-safe acceptance, and Tkinter reconciliation after a failed decision.
 
+Membership coverage exercises durable publication, reconnect replay, epoch
+ordering, and exclusion of a removed member from the next epoch.
+
 The current suite runs offline and requires neither a display nor a server.
 """
 

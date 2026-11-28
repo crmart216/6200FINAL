@@ -4,9 +4,10 @@ from sqlalchemy import insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ..models import ChatGroup, EpochMember, GroupEpoch, GroupInvitation, User
+from ..models import ChatGroup, EpochMember, GroupEpoch, GroupInvitation, MembershipDelivery, User
 from ..schemas.epoch_roster_update import EpochRosterResponse
 from ..schemas.group_registration import GroupResponse
+from ..schemas.membership_delivery import MembershipPublication
 
 
 class Forbidden(Exception):
@@ -85,6 +86,7 @@ def publish(
     caller: str,
     members: list[str],
     invitation_id: UUID | None = None,
+    membership: MembershipPublication | None = None,
 ) -> EpochRosterResponse:
     ordered = sorted(members)
 
@@ -105,6 +107,7 @@ def publish(
             ))
             if invitation_id != completed:
                 raise Conflict("Published epoch has a different invitation")
+            _check_delivery_retry(db, group_id, epoch, membership)
         else:
             previous_epoch = current_epoch(db, group_id)
             if epoch != previous_epoch + 1:
@@ -118,7 +121,8 @@ def publish(
             if registered != set(members):
                 raise InvalidRoster("Roster contains an unregistered user")
 
-            added = set(members).difference(roster(db, group_id, previous_epoch))
+            previous_members = set(roster(db, group_id, previous_epoch))
+            added = set(members) - previous_members
             if len(added) > 1:
                 raise Conflict("An epoch can add only one invited member")
 
@@ -137,7 +141,15 @@ def publish(
             elif invitation_id is not None:
                 raise Conflict("This epoch does not add an invited member")
 
+            previous = _deliveries(db, group_id, previous_epoch)
+            if membership is None and previous:
+                raise Conflict("This group requires durable membership delivery")
             store_epoch(db, group_id, epoch, ordered)
+            if membership is not None:
+                _queue_membership(
+                    db, group_id, epoch, caller, previous, previous_members, set(members),
+                    invitation_id, membership,
+                )
             if invitation is not None:
                 invitation.status = "completed"
                 invitation.joined_epoch = epoch
@@ -147,3 +159,67 @@ def publish(
             epoch=epoch,
             member_user_ids=ordered,
         )
+
+def _deliveries(db: Session, group_id: str, epoch: int) -> list[MembershipDelivery]:
+    return list(db.scalars(select(MembershipDelivery).where(
+        MembershipDelivery.group_id == group_id, MembershipDelivery.epoch == epoch,
+    )))
+
+
+def _check_delivery_retry(db: Session, group_id: str, epoch: int, membership: MembershipPublication | None) -> None:
+    saved = _deliveries(db, group_id, epoch)
+    if membership is None:
+        if saved:
+            raise Conflict("Retry with the original membership deliveries")
+        return
+    requested = {(item.delivery_id, item.recipient_user_id, item.kind, item.payload) for item in membership.deliveries}
+    stored = {(item.delivery_id, item.recipient_user_id, item.kind, item.payload) for item in saved}
+    if (
+        not saved or requested != stored or len(membership.deliveries) != len(saved)
+        or membership.leaf_user_ids != saved[0].leaf_user_ids
+    ):
+        raise Conflict("Published epoch has different membership deliveries")
+
+
+def _queue_membership(
+    db: Session, group_id: str, epoch: int, founder: str, previous: list[MembershipDelivery],
+    old_members: set[str], members: set[str], invitation_id: UUID | None, publication: MembershipPublication,
+) -> None:
+    if epoch > 1 and not previous:
+        raise Conflict("The previous epoch has no durable leaf roster")
+    old_leaves = previous[0].leaf_user_ids if previous else [founder]
+    added, removed = members - old_members, old_members - members
+    if len(added) + len(removed) != 1:
+        raise InvalidRoster("A membership publication must add or remove exactly one member")
+    expected_leaves: list[str | None] = [
+        None if user_id is not None and user_id in removed else user_id for user_id in old_leaves
+    ]
+    expected_leaves.extend(sorted(added))
+    if publication.leaf_user_ids != expected_leaves:
+        raise InvalidRoster("Leaf roster must preserve the existing member indices")
+
+    eligible = {user_id: "commit" for user_id in old_members & members if user_id != founder}
+    eligible.update(dict.fromkeys(added, "welcome"))
+    eligible.update(dict.fromkeys(removed, "removed"))
+    supplied = {item.recipient_user_id: item.kind for item in publication.deliveries}
+    if supplied != eligible or len(supplied) != len(publication.deliveries):
+        raise InvalidRoster("Membership deliveries do not match the eligible recipients")
+    if len({item.delivery_id for item in publication.deliveries}) != len(publication.deliveries):
+        raise Conflict("Membership delivery ID is already in use")
+
+    rows: list[dict[str, object]] = []
+    for item in publication.deliveries:
+        if bool(item.payload) != (item.kind != "removed"):
+            raise InvalidRoster("Invalid membership delivery payload")
+        rows.append({
+            "delivery_id": item.delivery_id, "group_id": group_id, "epoch": epoch,
+            "recipient_user_id": item.recipient_user_id, "kind": item.kind, "payload": item.payload,
+            "leaf_user_ids": publication.leaf_user_ids, "invitation_id": invitation_id,
+        })
+    created = db.scalars(
+        pg_insert(MembershipDelivery).values(rows)
+        .on_conflict_do_nothing(index_elements=[MembershipDelivery.delivery_id])
+        .returning(MembershipDelivery.delivery_id)
+    ).all()
+    if len(created) != len(rows):
+        raise Conflict("Membership delivery ID is already in use")
