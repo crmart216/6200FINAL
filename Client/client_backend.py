@@ -258,6 +258,10 @@ class ClientBackend:
             LocalInvitationPackage(user.user_id, invitation_id, public, user.private_packages[public.package_id])
         )
 
+    def startup_display_name(self, configured_name: str) -> str:
+        identity = self._state_store.load_identity()
+        return identity.profile.display_name if identity is not None else configured_name
+
     def register(self, display_name: str) -> UserProfile:
         name = display_name.strip()
         if not name or "\x00" in name or len(name) > 255:

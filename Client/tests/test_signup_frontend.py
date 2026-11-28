@@ -61,6 +61,9 @@ class FakeBackend:
         self.lifecycle.append(("restore", get_ident()))
         return self.profile
 
+    def startup_display_name(self, configured_name: str) -> str:
+        return configured_name
+
     def register(self, display_name: str) -> UserProfile:
         self.lifecycle.append(("register", get_ident()))
         self.requests.put(display_name)

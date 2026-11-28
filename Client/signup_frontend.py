@@ -9,6 +9,7 @@ from enum import Enum, auto
 from queue import Empty, Queue
 from threading import Event, Thread
 from time import monotonic
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Literal, Protocol, cast
 from uuid import UUID
@@ -27,6 +28,8 @@ from .models.user_profile import UserProfile
 
 class SignupBackend(ChatBackend, Protocol):
     def get_registered_profile(self) -> UserProfile | None: ...
+
+    def startup_display_name(self, configured_name: str) -> str: ...
 
     def register(self, display_name: str) -> UserProfile: ...
 
@@ -95,6 +98,7 @@ class SignupResult:
     profile: UserProfile | None = None
     error: str | None = None
     groups: GroupResult | None = None
+    suggested_name: str | None = None
 
 
 class _Command(Enum):
@@ -224,6 +228,7 @@ class SignupWorker:
     def __init__(
         self, open_backend: Callable[[], AbstractContextManager[SignupBackend]],
         hints: SyncHints | None = None,
+        display_name: str | None = None,
     ) -> None:
         self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult | ChatResult] = Queue()
         self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest | ChatRequest | None] = Queue()
@@ -231,7 +236,7 @@ class SignupWorker:
         self._next_reconcile: float = 0.0
         self._known_groups: GroupLists | None = None
         self._stopping: Event = Event()
-        self._thread: Thread = Thread(target=self._run, args=(open_backend,), name="signup", daemon=False)
+        self._thread: Thread = Thread(target=self._run, args=(open_backend, display_name), name="signup", daemon=False)
         self._thread.start()
 
     def submit(self, display_name: str) -> None:
@@ -266,15 +271,21 @@ class SignupWorker:
     def join(self) -> None:
         self._thread.join()
 
-    def _run(self, open_backend: Callable[[], AbstractContextManager[SignupBackend]]) -> None:
+    def _run(
+        self, open_backend: Callable[[], AbstractContextManager[SignupBackend]], display_name: str | None,
+    ) -> None:
         try:
             with open_backend() as backend:
                 if self._stopping.is_set():
                     return
                 profile = backend.get_registered_profile()
-                groups = self._load_groups(backend) if profile is not None else None
-                self.results.put(SignupResult(profile=profile, groups=groups))
-                self._update_hints(groups)
+                if profile is None and display_name is not None:
+                    name = backend.startup_display_name(display_name)
+                    profile = self._register(backend, name, suggested_name=name)
+                else:
+                    groups = self._load_groups(backend) if profile is not None else None
+                    self.results.put(SignupResult(profile=profile, groups=groups))
+                    self._update_hints(groups)
                 while not self._stopping.is_set():
                     try:
                         request = self._requests.get(timeout=0.25 if self._hints is not None else None)
@@ -285,13 +296,7 @@ class SignupWorker:
                     if request is None or self._stopping.is_set():
                         return
                     if isinstance(request, str):
-                        try:
-                            profile = backend.register(request)
-                            groups = self._load_groups(backend)
-                            self._update_hints(groups)
-                            self.results.put(SignupResult(profile=profile, groups=groups))
-                        except Exception as error:
-                            self.results.put(SignupResult(error=_signup_error(error)))
+                        profile = self._register(backend, request)
                     elif isinstance(request, GroupRequest):
                         group_result = self._register_group(backend, request)
                         self._update_hints(group_result)
@@ -315,6 +320,19 @@ class SignupWorker:
         except Exception:
             self.results.put(SignupResult(error="Could not open local account data. Check the client settings."))
 
+
+    def _register(
+        self, backend: SignupBackend, name: str, *, suggested_name: str | None = None,
+    ) -> UserProfile | None:
+        try:
+            profile = backend.register(name)
+        except Exception as error:
+            self.results.put(SignupResult(error=_signup_error(error), suggested_name=suggested_name))
+            return None
+        groups = self._load_groups(backend)
+        self._update_hints(groups)
+        self.results.put(SignupResult(profile=profile, groups=groups))
+        return profile
 
     def _update_hints(self, result: GroupResult | None) -> None:
         if result is not None and result.lists is not None:
@@ -511,6 +529,7 @@ class SignupWorker:
 @dataclass(frozen=True, slots=True)
 class SignupState:
     status: str = ""
+    suggested_name: str | None = None
     show_form: bool = False
     can_submit: bool = False
     profile: UserProfile | None = None
@@ -790,8 +809,10 @@ class SignupController:
                 profile=result.profile, directory_status="Click Refresh to load available users.",
                 groups=groups.lists or GroupLists(), group_status=groups.status,
             ))
-        elif result.error is None or self._state.show_form:
-            self._show(SignupState(status=result.error or "", show_form=True, can_submit=True))
+        elif result.error is None or self._state.show_form or result.suggested_name is not None:
+            self._show(SignupState(
+                status=result.error or "", show_form=True, can_submit=True, suggested_name=result.suggested_name,
+            ))
         else:
             self._show(SignupState(status=result.error))
 
@@ -811,11 +832,15 @@ class SignupFrontend:
         self._root: tk.Tk = root
         root.title("6200 Group Chat")
         root.geometry("760x660")
-        root.minsize(600, 570)
-        ttk.Style(root).configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
+        root.minsize(500, 460)
+        style = ttk.Style(root)
+        style.configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
+        line_height = int(tkfont.nametofont("TkDefaultFont", root=root).metrics("linespace"))
+        style.configure("Directory.Treeview", rowheight=line_height + max(8, line_height // 2))
+        style.configure("Directory.Treeview.Heading", padding=(6, 4))
 
-        card = ttk.Frame(root, padding=24)
-        card.place(relx=0.5, rely=0.45, anchor="center", relwidth=0.88)
+        card = ttk.Frame(root, padding=10)
+        card.pack(fill="both", expand=True)
         ttk.Label(card, text="6200 Group Chat", style="Title.TLabel").pack(anchor="w")
         self._form: ttk.Frame = ttk.Frame(card)
         ttk.Label(self._form, text="Display name").pack(anchor="w", pady=(22, 4))
@@ -844,63 +869,49 @@ class SignupFrontend:
         self._tabs.add(self._directory, text="Available users")
         self._invitation_tab: ttk.Frame = ttk.Frame(self._tabs, padding=8)
         self._tabs.add(self._invitation_tab, text="Invitations")
-        ttk.Label(groups, text="Group name").pack(anchor="w")
-        self._group_name: ttk.Entry = ttk.Entry(groups)
-        self._group_name.pack(fill="x")
-        self._create_button: ttk.Button = ttk.Button(groups, text="Create group", command=self._create_group)
-        self._create_button.pack(anchor="w", pady=(4, 6))
-        self._confirmed: ttk.Treeview = ttk.Treeview(
-            groups, columns=("name", "id"), show="headings", height=4, selectmode="browse",
-        )
-        self._confirmed.heading("name", text="Group name")
-        self._confirmed.heading("id", text="Group ID")
-        self._confirmed.pack(fill="x")
+        group_input = ttk.Frame(groups)
+        group_input.pack(fill="x", pady=(0, 6))
+        ttk.Label(group_input, text="Group name").pack(side="left", padx=(0, 6))
+        self._group_name: ttk.Entry = ttk.Entry(group_input)
+        self._group_name.pack(side="left", fill="x", expand=True)
+        self._create_button: ttk.Button = ttk.Button(group_input, text="Create group", command=self._create_group)
+        self._create_button.pack(side="left", padx=(5, 0))
+        self._confirmed: ttk.Treeview = self._directory_table(groups, "Group name", "Group ID", height=1)
+        group_actions = ttk.Frame(groups)
+        group_actions.pack(fill="x", pady=(5, 2))
+        ttk.Button(group_actions, text="Open chat", command=self._open_chat).pack(side="left", padx=(0, 5))
+        ttk.Button(group_actions, text="Copy group ID", command=lambda: self._copy_id(self._confirmed)).pack(side="left")
+        _ = groups.bind("<Configure>", self._resize_group_rows)
         _ = self._confirmed.bind("<<TreeviewSelect>>", lambda _event: self._select_group())
-        ttk.Label(groups, text="Applied members").pack(anchor="w", pady=(6, 0))
-        self._members: ttk.Combobox = ttk.Combobox(groups, state="readonly")
-        self._members.pack(fill="x")
+        member_actions = ttk.Frame(groups)
+        member_actions.pack(fill="x", pady=(6, 5))
+        ttk.Label(member_actions, text="Applied members").pack(side="left", padx=(0, 5))
+        self._members: ttk.Combobox = ttk.Combobox(member_actions, state="readonly", width=12)
+        self._members.pack(side="left", fill="x", expand=True)
         _ = self._members.bind("<<ComboboxSelected>>", lambda _event: self._update_membership_buttons())
-        self._remove_member: ttk.Button = ttk.Button(groups, text="Remove member", command=self._remove_selected_member)
-        self._remove_member.pack(anchor="w", pady=(4, 0))
+        self._remove_member: ttk.Button = ttk.Button(member_actions, text="Remove member", command=self._remove_selected_member)
+        self._remove_member.pack(side="left", padx=(5, 0))
         self._shown_members: tuple[str, ...] = ()
         self._membership_busy: bool = False
         self._may_remove: bool = False
         self._ready_joins: frozenset[str] = frozenset()
-        ttk.Label(groups, text="Pending registration").pack(anchor="w", pady=(6, 0))
-        self._pending: ttk.Treeview = ttk.Treeview(
-            groups, columns=("name", "id"), show="headings", height=3, selectmode="browse"
+        pending_actions = ttk.Frame(groups)
+        pending_actions.pack(fill="x", pady=(5, 4))
+        ttk.Label(pending_actions, text="Pending registration").pack(side="left", padx=(0, 6))
+        self._retry_button: ttk.Button = ttk.Button(pending_actions, text="Retry", command=self._retry_group)
+        self._retry_button.pack(side="left")
+        self._pending: ttk.Treeview = self._directory_table(groups, "Group name", "Group ID", height=1)
+        ttk.Button(pending_actions, text="Copy pending ID", command=lambda: self._copy_id(self._pending)).pack(
+            side="left", padx=5,
         )
-        self._pending.heading("name", text="Group name")
-        self._pending.heading("id", text="Group ID")
-        self._pending.pack(fill="x")
-        self._retry_button: ttk.Button = ttk.Button(groups, text="Retry", command=self._retry_group)
-        self._retry_button.pack(anchor="w", pady=(4, 0))
         _ = self._pending.bind("<<TreeviewSelect>>", lambda _event: self._update_retry())
         self._group_status: tk.StringVar = tk.StringVar(master=root)
         ttk.Label(groups, textvariable=self._group_status, wraplength=430).pack(anchor="w")
         self._shown_groups: GroupLists = GroupLists()
         self._group_busy: bool = False
-        ttk.Label(self._directory, text="Available users").pack(anchor="w")
-        table = ttk.Frame(self._directory)
-        table.pack(fill="x", pady=(4, 0))
-        self._users: ttk.Treeview = ttk.Treeview(
-            table, columns=("name", "id"), show="headings", height=5, selectmode="browse",
-        )
+        ttk.Label(self._directory, text="Available users").pack(anchor="w", pady=(0, 6))
+        self._users: ttk.Treeview = self._directory_table(self._directory, "Display name", "User ID", height=5)
         _ = self._users.bind("<<TreeviewSelect>>", lambda _event: self._select_user())
-        self._users.heading("name", text="Display name")
-        self._users.heading("id", text="User ID")
-        _ = self._users.column("name", width=145)
-        _ = self._users.column("id", width=280)
-        def scroll(action: str, amount: str, units: Literal["units", "pages"] = "units") -> None:
-            if action == "moveto":
-                self._users.yview_moveto(float(amount))
-            else:
-                self._users.yview_scroll(int(amount), units)
-
-        scrollbar = ttk.Scrollbar(table, orient="vertical", command=scroll)
-        _ = self._users.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self._users.pack(side="left", fill="x", expand=True)
         self._refresh_button: ttk.Button = ttk.Button(self._directory, text="Refresh", command=self._refresh)
         self._refresh_button.pack(anchor="w", pady=(6, 0))
         self._directory_status: tk.StringVar = tk.StringVar(master=root)
@@ -942,7 +953,6 @@ class SignupFrontend:
         self._shown_invitations: tuple[ServerInvitation, ...] = ()
         self._invitation_users: tuple[UserProfile, ...] = ()
 
-        ttk.Button(groups, text="Open chat", command=self._open_chat).pack(anchor="w", pady=(5, 0))
         self._chat_tab: ttk.Frame = ttk.Frame(self._tabs, padding=8)
         self._tabs.add(self._chat_tab, text="Chat")
         self._chat_group: ttk.Combobox = ttk.Combobox(self._chat_tab, state="readonly")
@@ -985,6 +995,39 @@ class SignupFrontend:
         _ = self._tabs.bind("<<NotebookTabChanged>>", lambda _event: self._load_visible_chat())
         self._poll_id: str = root.after(50, self._poll)
         _ = root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _resize_group_rows(self, event: "tk.Event[ttk.Frame]") -> None:
+        rows = 3 if event.height >= 430 else 2 if event.height >= 365 else 1
+        _ = self._confirmed.configure(height=rows)
+
+    def _directory_table(self, parent: ttk.Frame, name: str, identifier: str, *, height: int) -> ttk.Treeview:
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x")
+        tree = ttk.Treeview(frame, columns=("name", "id"), show="headings", height=height,
+                            selectmode="browse", style="Directory.Treeview")
+        tree.heading("name", text=name, anchor="w")
+        tree.heading("id", text=identifier, anchor="w")
+        _ = tree.column("name", width=160, minwidth=115, stretch=True)
+        _ = tree.column("id", width=170, minwidth=90, stretch=True)
+
+        def scroll(action: str, amount: str, units: Literal["units", "pages"] = "units") -> None:
+            if action == "moveto":
+                tree.yview_moveto(float(amount))
+            else:
+                tree.yview_scroll(int(amount), units)
+
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=scroll)
+        _ = tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        tree.pack(side="left", fill="x", expand=True)
+        _ = tree.bind("<Control-c>", lambda _event: self._copy_id(tree))
+        return tree
+
+    def _copy_id(self, tree: ttk.Treeview) -> None:
+        selection = tree.selection()
+        if selection:
+            self._root.clipboard_clear()
+            self._root.clipboard_append(selection[0])
 
     @staticmethod
     def _invitation_table(parent: ttk.Frame, title: str, peer_heading: str) -> ttk.Treeview:
@@ -1080,11 +1123,13 @@ class SignupFrontend:
     def _render(self, state: SignupState) -> None:
         status = state.status if state.profile is None else f"Signed in as {state.profile.display_name}"
         self._status.set(status)
+        if state.profile is not None:
+            self._root.title(f"6200 Group Chat · {state.profile.display_name}")
         if not state.show_form:
             self._form.pack_forget()
             if state.profile is not None:
                 self._membership_bar.pack(fill="x", pady=(6, 0))
-                self._tabs.pack(fill="x", pady=(12, 0))
+                self._tabs.pack(fill="both", expand=True, pady=(8, 0))
                 self._render_groups(state)
                 self._render_directory(state)
                 self._render_invitations(state)
@@ -1097,6 +1142,9 @@ class SignupFrontend:
         _ = self._name.configure(state=widget_state)
         _ = self._button.configure(state=widget_state)
         if was_hidden:
+            if state.suggested_name is not None:
+                self._name.delete(0, "end")
+                self._name.insert(0, state.suggested_name)
             self._name.focus_set()
 
     def _chat_command(self, action: ChatAction) -> Callable[[], None]:
@@ -1165,12 +1213,12 @@ class SignupFrontend:
         if state.groups != self._shown_groups:
             self._confirmed.delete(*self._confirmed.get_children())
             for group in state.groups.confirmed:
-                _ = self._confirmed.insert("", "end", iid=group.id, values=(group.name, group.id))
+                _ = self._confirmed.insert("", "end", iid=group.id, values=(f"  {group.name}", f"  {group.id}"))
             if state.selected_group_id is not None:
                 self._confirmed.selection_set(state.selected_group_id)
             self._pending.delete(*self._pending.get_children())
             for group in state.groups.pending:
-                _ = self._pending.insert("", "end", iid=group.id, values=(group.name, group.id))
+                _ = self._pending.insert("", "end", iid=group.id, values=(f"  {group.name}", f"  {group.id}"))
             self._shown_groups = state.groups
         self._update_retry()
 
@@ -1181,7 +1229,7 @@ class SignupFrontend:
             return
         self._users.delete(*self._users.get_children())
         for user in state.users:
-            _ = self._users.insert("", "end", iid=user.id, values=(user.display_name, user.id))
+            _ = self._users.insert("", "end", iid=user.id, values=(f"  {user.display_name}", f"  {user.id}"))
         if state.selected_user_id is not None:
             self._users.selection_set(state.selected_user_id)
         self._rendered_users = state.users

@@ -8,6 +8,49 @@ x-server: &server
     SERVER_DEMO_IDENTITIES: ${SERVER_DEMO_IDENTITIES:-[]}
     SERVER_PUBLIC_SIGNUP_ENABLED: ${SERVER_PUBLIC_SIGNUP_ENABLED:-false}
 
+x-client-env: &client-env
+  DISPLAY: ${DISPLAY:-}
+  XAUTHORITY: /run/demo.Xauthority
+
+x-client: &client
+  build:
+    context: .
+    dockerfile: Client/Dockerfile
+    args:
+      CLIENT_UID: ${DEMO_CLIENT_UID:-1000}
+      CLIENT_GID: ${DEMO_CLIENT_GID:-1000}
+  image: ${COMPOSE_PROJECT_NAME:-chat6200}-client:local
+  init: true
+  depends_on:
+    api:
+      condition: service_healthy
+  command:
+    - /bin/sh
+    - -ec
+    - >-
+      exec python -m Client.client_runner --mode real
+      --server-url http://api:8000
+      --display-name "$$CLIENT_DISPLAY_NAME"
+      --websocket-url "ws://$$CLIENT_PEER_HOST:8765"
+      --websocket-bind-host 0.0.0.0 --websocket-bind-port 8765
+      --data-dir /data
+
+x-x11: &x11
+  type: bind
+  source: /tmp/.X11-unix
+  target: /tmp/.X11-unix
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-xauth: &xauth
+  type: bind
+  source: ${DEMO_XAUTHORITY:-/tmp/6200-demo.Xauthority}
+  target: /run/demo.Xauthority
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   db:
     image: postgres:16
@@ -38,5 +81,71 @@ services:
       migrate:
         condition: service_completed_successfully
 
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  alice:
+    <<: *client
+    environment:
+      <<: *client-env
+      CLIENT_DISPLAY_NAME: Alice
+      CLIENT_PEER_HOST: alice
+    volumes:
+      - *x11
+      - *xauth
+      - alice-data:/data
+
+  bob:
+    <<: *client
+    environment:
+      <<: *client-env
+      CLIENT_DISPLAY_NAME: Bob
+      CLIENT_PEER_HOST: bob
+    volumes:
+      - *x11
+      - *xauth
+      - bob-data:/data
+
+  edith:
+    <<: *client
+    environment:
+      <<: *client-env
+      CLIENT_DISPLAY_NAME: Edith
+      CLIENT_PEER_HOST: edith
+    volumes:
+      - *x11
+      - *xauth
+      - edith-data:/data
+
+  fred:
+    <<: *client
+    environment:
+      <<: *client-env
+      CLIENT_DISPLAY_NAME: Fred
+      CLIENT_PEER_HOST: fred
+    volumes:
+      - *x11
+      - *xauth
+      - fred-data:/data
+
+  greg:
+    <<: *client
+    environment:
+      <<: *client-env
+      CLIENT_DISPLAY_NAME: Greg
+      CLIENT_PEER_HOST: greg
+    volumes:
+      - *x11
+      - *xauth
+      - greg-data:/data
+
 volumes:
   chat-data:
+  alice-data:
+  bob-data:
+  edith-data:
+  fred-data:
+  greg-data:

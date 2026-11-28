@@ -34,6 +34,9 @@ stale-send recovery, and offline catch-up across a membership commit.
 Live chat tests exercise the worker and controller, a local WebSocket listener,
 notification failures, and archive catch-up across rotation.
 
+Configured startup tests cover first registration, saved identity restore,
+and offline pending signup recovery.
+
 The suite uses loopback sockets and requires neither a display nor a deployed server.
 """
 

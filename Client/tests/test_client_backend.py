@@ -19,6 +19,7 @@ from Client.models.group_summary import GroupSummary
 from Client.models.local_group import LocalGroup
 from Client.models.server_invitation import ServerInvitationStatus
 from Client.models.user_profile import UserProfile
+from Client.signup_frontend import SignupController, SignupResult, SignupState, SignupWorker
 from Client.state_store import ClientStateStore
 from Security.models.key_models.key_package import PublicKeyPackage
 from Security.services.group_services.group_service_helpers.group_state_codec import encode_epoch_zero
@@ -624,3 +625,74 @@ def test_outgoing_invitation_cannot_be_decided(store: ClientStateStore) -> None:
         with pytest.raises(ValueError, match="Only the invitee"):
             _ = backend.respond_to_invitation(_FIRST_ID, "accept")
     assert store.load_invitation_package(profile.id, _FIRST_ID) is None
+
+
+@contextmanager
+def _startup_worker(
+    state_dir: Path, handler: Callable[[httpx.Request], httpx.Response], name: str,
+) -> Generator[SignupWorker, None, None]:
+    @contextmanager
+    def open_backend() -> Generator[ClientBackend, None, None]:
+        with closing(ClientStateStore(state_dir)) as store, _backend(store, handler) as backend:
+            yield backend
+
+    worker = SignupWorker(open_backend, display_name=name)
+    try:
+        yield worker
+    finally:
+        worker.close()
+        worker.join()
+
+
+def test_configured_startup_registers_once_and_restores_from_volume(tmp_path: Path) -> None:
+    requests: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == _CHALLENGES:
+            return _challenge(_FIRST_ID, _NONCE)
+        assert _body(request)["display_name"] == "Alice"
+        return _registered(_body(request))
+
+    with _startup_worker(tmp_path, handle, "Alice") as worker:
+        initial = worker.results.get(timeout=3)
+        assert isinstance(initial, SignupResult)
+        profile = initial.profile
+        assert profile is not None and profile.display_name == "Alice"
+    assert requests == [_CHALLENGES, _REGISTRATIONS]
+
+    with _startup_worker(tmp_path, _no_requests, "Different name") as worker:
+        restored = worker.results.get(timeout=3)
+        assert isinstance(restored, SignupResult) and restored.profile == profile
+
+
+def test_configured_startup_reuses_pending_identity_and_offers_manual_retry(tmp_path: Path) -> None:
+    pending = IdentityService().create_pending_identity(UserProfile(str(_FIRST_ID), "Bob"))
+    with closing(ClientStateStore(tmp_path)) as store:
+        store.save_pending_identity(pending)
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Offline", request=request)
+
+    with _startup_worker(tmp_path, unavailable, "New configured name") as worker:
+        rendered: list[SignupState] = []
+        controller = SignupController(worker, rendered.append)
+        result = worker.results.get(timeout=3)
+        assert isinstance(result, SignupResult)
+        worker.results.put(result)
+        controller.poll()
+        assert rendered[-1].can_submit and rendered[-1].suggested_name == "Bob"
+        assert "connect" in rendered[-1].status
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        data = _body(request)
+        assert data["user_id"] == pending.profile.id
+        assert b64decode(data["signing_public_key_b64"]) == IdentityService.public_key_bytes(pending)
+        if request.url.path == _CHALLENGES:
+            return _challenge(_SECOND_ID, _NONCE)
+        assert data["display_name"] == pending.profile.display_name
+        return _registered(data)
+
+    with _startup_worker(tmp_path, handle, "New configured name") as worker:
+        resumed = worker.results.get(timeout=3)
+        assert isinstance(resumed, SignupResult) and resumed.profile == pending.profile

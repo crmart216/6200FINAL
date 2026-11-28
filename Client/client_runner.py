@@ -22,6 +22,7 @@ class _Arguments(Namespace):
     server_url: str | None = None
     websocket_url: str | None = None
     data_dir: Path | None = None
+    display_name: str | None = None
     websocket_bind_host: str = "127.0.0.1"
     websocket_bind_port: int | None = None
 
@@ -36,11 +37,11 @@ def _open_backend(
 
 def _run_real(
     root: tk.Tk, server_url: str, websocket_url: str, data_dir: Path,
-    bind_host: str, bind_port: int, path: str,
+    bind_host: str, bind_port: int, path: str, display_name: str | None,
 ) -> None:
     hints = SyncHints()
     with listen(hints, bind_host, bind_port, path):
-        worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir), hints)
+        worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir), hints, display_name)
         try:
             _ = SignupFrontend(root, worker)
             root.mainloop()
@@ -54,6 +55,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     _ = parser.add_argument("--mode", choices=("prototype", "real"), default="prototype")
     _ = parser.add_argument("--server-url", help="HTTP(S) server origin without /api")
     _ = parser.add_argument("--websocket-url", help="Advertised WebSocket address for signup")
+    _ = parser.add_argument("--display-name", help="Register this name on first launch in real mode")
     _ = parser.add_argument("--data-dir", type=Path, help="Directory for this client's SQLite database")
     _ = parser.add_argument("--websocket-bind-host", default="127.0.0.1", help="Listener bind host")
     _ = parser.add_argument("--websocket-bind-port", type=int, help="Listener port, defaults to the advertised port")
@@ -73,7 +75,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     bind_port = args.websocket_bind_port if args.websocket_bind_port is not None else advertised_port
     if not 1 <= bind_port <= 65535:
         parser.error("--websocket-bind-port must be between 1 and 65535")
-    _run_real(tk.Tk(), args.server_url, args.websocket_url, args.data_dir, args.websocket_bind_host, bind_port, path)
+    _run_real(tk.Tk(), args.server_url, args.websocket_url, args.data_dir,
+              args.websocket_bind_host, bind_port, path, args.display_name)
 
 
 if __name__ == "__main__":

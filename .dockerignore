@@ -2,6 +2,10 @@
 !Server/
 !Server/*.py
 !requirements.txt
+!Client/
+!Client/**/
+!Client/**/*.py
+!Client/requirements.txt
 !Server/core/
 !Server/core/*.py
 !Server/alembic.ini
