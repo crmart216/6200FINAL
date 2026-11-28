@@ -126,6 +126,18 @@ class ClientBackend:
         _, _, roster = self._membership.load(identity, group_id)
         return tuple(user_id for user_id in roster if user_id is not None)
 
+    def chat_peer_urls(self, group_id: str) -> tuple[str, ...]:
+        identity, token = self._registered_identity()
+        peers = set(self.group_members(group_id)) - {identity.profile.id}
+        if not peers:
+            return ()
+        return tuple(dict.fromkeys(user.websocket_url for user in self._api_client.list_users(token)
+                                  if user.profile.id in peers))
+
+    def chat_epoch(self, group_id: str) -> int:
+        identity, _ = self._registered_identity()
+        return self._membership.load(identity, group_id)[1].epoch
+
     def send_chat(self, group_id: str, body: str) -> ChatEntry:
         identity, token = self._registered_identity()
         return self._chat.send(identity, token, group_id, body)

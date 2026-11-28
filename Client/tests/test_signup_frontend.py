@@ -5,11 +5,16 @@ from datetime import UTC, datetime
 from queue import Queue
 from threading import get_ident
 from time import monotonic, sleep
+from typing import override
 from uuid import UUID
 
 import pytest
 
+from Security.models.key_models.protocols.application_message import ApplicationMessage
+
 from Client.api_client import ApiHttpError, ApiTransportError
+from Client.chat import ChatEntry, ChatSync
+from Client.chat_controls import ChatResult
 from Client.models.group_summary import GroupSummary
 from Client.models.membership import MembershipSyncResult
 from Client.models.server_invitation import ServerInvitation
@@ -134,6 +139,30 @@ class FakeBackend:
 
     def group_members(self, group_id: str) -> tuple[str, ...]:
         return self.members.get(group_id, ())
+
+
+    def chat_history(self, group_id: str) -> tuple[ChatEntry, ...]:
+        _ = group_id
+        return ()
+
+    def send_chat(self, group_id: str, body: str) -> ChatEntry:
+        raise AssertionError((group_id, body))
+
+    def retry_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        raise AssertionError((group_id, message_id))
+
+    def recover_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        raise AssertionError((group_id, message_id))
+
+    def sync_chat(self, group_id: str) -> ChatSync:
+        raise AssertionError(group_id)
+
+    def chat_peer_urls(self, group_id: str) -> tuple[str, ...]:
+        _ = group_id
+        return ()
+
+    def chat_epoch(self, group_id: str) -> int:
+        raise AssertionError(group_id)
 
 
 @contextmanager
@@ -580,3 +609,105 @@ def test_membership_actions_apply_worker_results_once() -> None:
         backend.membership_results.put(MembershipSyncResult(1, 0))
         assert _poll_next(controller, states).members == (_PROFILE.id,)
         assert backend.membership_requests.empty()
+
+
+class ConversationBackend(FakeBackend):
+    def __init__(self) -> None:
+        super().__init__(_PROFILE)
+        self.group_lists: GroupLists = GroupLists(confirmed=(
+            GroupSummary("one", "First", _PROFILE.id), GroupSummary("two", "Second", _PROFILE.id),
+        ))
+        self.history: dict[str, tuple[ChatEntry, ...]] = {}
+        self.chat_calls: Queue[tuple[str, str]] = Queue()
+        self.chat_responses: Queue[tuple[ChatEntry | Exception, ChatEntry | None]] = Queue()
+
+    @override
+    def chat_history(self, group_id: str) -> tuple[ChatEntry, ...]:
+        return self.history.get(group_id, ())
+
+    def _operation(self, group_id: str, action: str) -> ChatEntry:
+        self.chat_calls.put((group_id, action))
+        result, stored = self.chat_responses.get(timeout=3)
+        if stored is not None:
+            self.history[group_id] = (stored,)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    @override
+    def send_chat(self, group_id: str, body: str) -> ChatEntry:
+        return self._operation(group_id, body)
+
+    @override
+    def retry_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        return self._operation(group_id, f"retry:{message_id}")
+
+    @override
+    def recover_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
+        return self._operation(group_id, f"recover:{message_id}")
+
+
+def test_chat_results_stay_with_their_group_and_stop_after_close() -> None:
+    backend = ConversationBackend()
+    with _start(backend) as (controller, worker, states):
+        _ = _poll_next(controller, states)
+        controller.select_group("one")
+        controller.edit_draft("first group")
+        controller.request_chat("send")
+        assert backend.chat_calls.get(timeout=3) == ("one", "first group")
+        controller.poll()  # Drain the first group roster result while its send is blocked.
+        controller.select_group("two")
+        controller.edit_draft("second draft")
+        message = ChatEntry(UUID(int=1), ApplicationMessage("one", 1, b"", b""), _PROFILE.id, "first group", 1)
+        backend.chat_responses.put((message, message))
+        result = worker.results.get(timeout=3)
+        assert isinstance(result, ChatResult)
+        worker.results.put(result)
+        # The second group’s roster can already be queued ahead of the send result.
+        controller.poll()
+        controller.poll()
+        assert states[-1].selected_group_id == "two" and states[-1].chat.history == ()
+        controller.select_group("one")
+        assert states[-1].chat.history == (message,) and not states[-1].chat.draft
+        controller.select_group("two")
+        assert states[-1].chat.draft == "second draft"
+        controller.request_chat("send")
+        assert backend.chat_calls.get(timeout=3) == ("two", "second draft")
+        controller.close()
+        backend.chat_responses.put((ApiTransportError(timed_out=True), None))
+        worker.join()
+        count = len(states)
+        controller.poll()
+        assert len(states) == count
+
+
+def test_chat_keeps_unstored_draft_and_recovers_closed_outbox() -> None:
+    backend = ConversationBackend()
+    with _start(backend) as (controller, _, states):
+        _ = _poll_next(controller, states)
+        controller.select_group("one")
+        controller.edit_draft("hello")
+        controller.request_chat("send")
+        assert backend.chat_calls.get(timeout=3) == ("one", "hello")
+        backend.chat_responses.put((ApiTransportError(timed_out=True), None))
+        assert _poll_next(controller, states).chat.draft == "hello"
+
+        controller.request_chat("send")
+        assert backend.chat_calls.get(timeout=3) == ("one", "hello")
+        pending = ChatEntry(UUID(int=1), ApplicationMessage("one", 1, b"", b""), _PROFILE.id, "hello", None)
+        backend.chat_responses.put((ApiTransportError(timed_out=True), pending))
+        chat = _poll_next(controller, states).chat
+        assert not chat.draft and chat.pending == pending
+        controller.request_chat("recover")
+        assert backend.chat_calls.empty()
+
+        controller.request_chat("retry")
+        assert backend.chat_calls.get(timeout=3) == ("one", f"retry:{pending.id}")
+        backend.chat_responses.put((ApiHttpError(409, None, archive_rejection="epoch-closed"), None))
+        assert _poll_next(controller, states).chat.closed_ids == {pending.id}
+        controller.request_chat("recover")
+        assert backend.chat_calls.get(timeout=3) == ("one", f"recover:{pending.id}")
+        recovered = replace(pending, id=UUID(int=2), index=8, replaces=pending.id)
+        backend.chat_responses.put((recovered, recovered))
+        chat = _poll_next(controller, states).chat
+        assert chat.history == (recovered,) and chat.pending is None and not chat.closed_ids

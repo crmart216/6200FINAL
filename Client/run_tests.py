@@ -31,7 +31,10 @@ Encrypted chat tests exercise archive ordering, exact-envelope retries, and ratc
 Rotation tests cover durable publication replay, exact archived retries,
 stale-send recovery, and offline catch-up across a membership commit.
 
-The current suite runs offline and requires neither a display nor a server.
+Live chat tests exercise the worker and controller, a local WebSocket listener,
+notification failures, and archive catch-up across rotation.
+
+The suite uses loopback sockets and requires neither a display nor a deployed server.
 """
 
 import subprocess

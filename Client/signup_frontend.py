@@ -8,12 +8,16 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from queue import Empty, Queue
 from threading import Event, Thread
+from time import monotonic
 from tkinter import ttk
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 from uuid import UUID
 
 from .api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
 from .client_backend import GroupStateMismatch
+from .chat import ChatEntry
+from .chat_controls import ChatAction, ChatBackend, ChatRequest, ChatResult, Conversation
+from .chat_live import SyncHints, notify_peer
 from .models.group_summary import GroupSummary
 from .models.membership import MembershipSyncResult
 from .models.server_invitation import ServerInvitation
@@ -21,7 +25,7 @@ from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
 
 
-class SignupBackend(Protocol):
+class SignupBackend(ChatBackend, Protocol):
     def get_registered_profile(self) -> UserProfile | None: ...
 
     def register(self, display_name: str) -> UserProfile: ...
@@ -202,12 +206,30 @@ def _invitation_error(error: Exception) -> str:
             return "Could not complete the invitation request."
 
 
+_RECONCILE_SECONDS = 5
+
+_CHAT_INPUT_ERRORS = {
+    "Enter a message.",
+    "Retry the pending message before sending another.",
+    "A newer epoch is published. Sync before sending.",
+    "Epoch rotation is required. Sync to publish or wait for the founder.",
+    "Apply the newer epoch before recovering this send.",
+    "You are no longer a member of this group.",
+}
+
+
 class SignupWorker:
     """Open, use, and close a backend on one thread. Results contain only UI data."""
 
-    def __init__(self, open_backend: Callable[[], AbstractContextManager[SignupBackend]]) -> None:
-        self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult] = Queue()
-        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest | None] = Queue()
+    def __init__(
+        self, open_backend: Callable[[], AbstractContextManager[SignupBackend]],
+        hints: SyncHints | None = None,
+    ) -> None:
+        self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult | ChatResult] = Queue()
+        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest | ChatRequest | None] = Queue()
+        self._hints: SyncHints | None = hints
+        self._next_reconcile: float = 0.0
+        self._known_groups: GroupLists | None = None
         self._stopping: Event = Event()
         self._thread: Thread = Thread(target=self._run, args=(open_backend,), name="signup", daemon=False)
         self._thread.start()
@@ -233,6 +255,9 @@ class SignupWorker:
     def change_membership(self, request: MembershipRequest) -> None:
         self._requests.put(request)
 
+    def request_chat(self, request: ChatRequest) -> None:
+        self._requests.put(request)
+
     def close(self) -> None:
         if not self._stopping.is_set():
             self._stopping.set()
@@ -249,19 +274,37 @@ class SignupWorker:
                 profile = backend.get_registered_profile()
                 groups = self._load_groups(backend) if profile is not None else None
                 self.results.put(SignupResult(profile=profile, groups=groups))
-                while (request := self._requests.get()) is not None:
-                    if self._stopping.is_set():
+                self._update_hints(groups)
+                while not self._stopping.is_set():
+                    try:
+                        request = self._requests.get(timeout=0.25 if self._hints is not None else None)
+                    except Empty:
+                        if profile is not None:
+                            self._reconcile(backend)
+                        continue
+                    if request is None or self._stopping.is_set():
                         return
                     if isinstance(request, str):
                         try:
                             profile = backend.register(request)
-                            self.results.put(SignupResult(profile=profile, groups=self._load_groups(backend)))
+                            groups = self._load_groups(backend)
+                            self._update_hints(groups)
+                            self.results.put(SignupResult(profile=profile, groups=groups))
                         except Exception as error:
                             self.results.put(SignupResult(error=_signup_error(error)))
                     elif isinstance(request, GroupRequest):
-                        self.results.put(self._register_group(backend, request))
+                        group_result = self._register_group(backend, request)
+                        self._update_hints(group_result)
+                        self.results.put(group_result)
                     elif isinstance(request, MembershipRequest):
-                        self.results.put(self._membership(backend, request))
+                        member_result = self._membership(backend, request)
+                        if member_result.groups is not None:
+                            self._update_hints(GroupResult(member_result.groups))
+                        self.results.put(member_result)
+                    elif isinstance(request, ChatRequest):
+                        self.results.put(self._chat(backend, request))
+                        if request.action != "history":
+                            self._refresh_active_groups(backend)
                     elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:
@@ -272,6 +315,123 @@ class SignupWorker:
         except Exception:
             self.results.put(SignupResult(error="Could not open local account data. Check the client settings."))
 
+
+    def _update_hints(self, result: GroupResult | None) -> None:
+        if result is not None and result.lists is not None:
+            self._known_groups = result.lists
+            if self._hints is not None:
+                self._hints.set_active(group.id for group in result.lists.confirmed)
+
+    def _refresh_active_groups(self, backend: SignupBackend) -> None:
+        result = self._load_groups(backend)
+        if result.lists is not None and result.lists != self._known_groups:
+            self._update_hints(result)
+            self.results.put(result)
+
+    def _reconcile(self, backend: SignupBackend) -> None:
+        hints = self._hints
+        if hints is None:
+            return
+        periodic = monotonic() >= self._next_reconcile
+        requested = hints.drain()
+        if periodic:
+            try:
+                _ = backend.sync_membership()
+            except Exception:
+                pass  # The next reconciliation retries the authenticated inbox.
+            self._refresh_active_groups(backend)
+            self._next_reconcile = monotonic() + _RECONCILE_SECONDS
+        if self._known_groups is not None:
+            for group in self._known_groups.confirmed:
+                if self._stopping.is_set():
+                    break
+                if periodic or group.id in requested:
+                    self.results.put(self._chat(backend, ChatRequest(group.id, "live")))
+            if periodic or requested:
+                self._refresh_active_groups(backend)
+
+    def _notify(self, backend: ChatBackend, group_id: str) -> None:
+        if self._hints is None or self._stopping.is_set():
+            return
+        try:
+            urls = backend.chat_peer_urls(group_id)
+        except Exception:
+            return
+        for url in urls:
+            if self._stopping.is_set():
+                break
+            try:
+                notify_peer(url, group_id)
+            except Exception:
+                continue  # The HTTP receipt is already durable.
+
+    def _sync_chat(self, backend: ChatBackend, group_id: str) -> str:
+        epoch = backend.chat_epoch(group_id)
+        sync = backend.sync_chat(group_id)
+        if backend.chat_epoch(group_id) != epoch:
+            self._notify(backend, group_id)
+        if sync.waiting_for_founder:
+            return "Waiting for the founder to rotate. Sync again before sending."
+        if sync.other_epoch or sync.deferred_membership or sync.missing_generation or sync.missing_packet:
+            return "Waiting for earlier messages or membership updates. Sync again."
+        if sync.invalid:
+            return "Some messages could not be verified."
+        return "Up to date."
+
+    def _chat(self, backend: ChatBackend, request: ChatRequest) -> ChatResult:
+        gid, action = request.group_id, request.action
+        saved_draft = False
+        closed_id = None
+        status = ""
+        before: tuple[ChatEntry, ...] | None = None
+        try:
+            before = backend.chat_history(gid)
+            if action in ("sync", "live"):
+                status = self._sync_chat(backend, gid)
+            elif action != "history":
+                if action == "send":
+                    _ = backend.send_chat(gid, request.body)
+                    saved_draft = True
+                elif request.message_id is not None:
+                    operation = backend.retry_chat if action == "retry" else backend.recover_chat
+                    _ = operation(gid, request.message_id)
+                self._notify(backend, gid)
+                status = "Sent."
+                try:
+                    # An acknowledged seventh send lets a founder publish promptly.
+                    sync_status = self._sync_chat(backend, gid)
+                    if sync_status != "Up to date.":
+                        status = f"Sent. {sync_status}"
+                except Exception:
+                    pass
+        except Exception as error:
+            if isinstance(error, ApiTransportError):
+                status = "Server unavailable. Sync or retry when connected."
+            elif isinstance(error, ApiHttpError) and error.archive_rejection == "epoch-closed":
+                closed_id = request.message_id
+                status = "Epoch closed. Sync, then recover the pending send."
+            elif isinstance(error, ApiHttpError) and error.archive_rejection == "epoch-full":
+                status = "Epoch full. Sync to rotate or wait for the founder."
+            elif isinstance(error, ApiHttpError) and error.status_code == 403:
+                status = "Chat access changed. Sync membership."
+            elif isinstance(error, ValueError):
+                message = str(error)
+                status = message if message in _CHAT_INPUT_ERRORS else "Chat state changed. Sync and try again."
+            else:
+                status = "Chat operation failed. Sync before trying again."
+        try:
+            history = backend.chat_history(gid) if action != "history" else before
+        except Exception:
+            history = None
+        if action == "send" and not saved_draft and history is not None and before is not None:
+            old_ids = {row.id for row in before}
+            added = next((row for row in history if row.id not in old_ids and row.index is None
+                          and row.body == request.body), None)
+            if added is not None:
+                saved_draft = True
+                if status.startswith("Epoch closed."):
+                    closed_id = added.id
+        return ChatResult(request, history, status, saved_draft, closed_id)
 
     @staticmethod
     def _invitations(
@@ -373,6 +533,7 @@ class SignupState:
     members: tuple[str, ...] = ()
     membership_status: str = ""
     membership_busy: bool = False
+    chat: Conversation = Conversation()
 
     def can_decide(self) -> bool:
         invitation_id = self.selected_invitation_id
@@ -403,6 +564,7 @@ class SignupController:
         self._render: Callable[[SignupState], None] = render
         self._state: SignupState = SignupState(status="Checking local account…")
         self._closed: bool = False
+        self._conversations: dict[str, Conversation] = {}
         self._render(self._state)
 
     def submit(self, display_name: str) -> None:
@@ -437,6 +599,51 @@ class SignupController:
             self._show(replace(self._state, selected_group_id=group_id, members=()))
             if group_id is not None:
                 self._worker.change_membership(MembershipRequest("members", group_id))
+
+    def edit_draft(self, text: str) -> None:
+        group_id = self._state.selected_group_id
+        if not self._closed and group_id is not None:
+            chat = replace(self._state.chat, draft=text)
+            self._conversations[group_id] = chat
+            self._state = replace(self._state, chat=chat)
+
+    def request_chat(self, action: ChatAction) -> None:
+        group_id, chat = self._state.selected_group_id, self._state.chat
+        if self._closed or group_id is None or chat.busy:
+            return
+        pending = chat.pending
+        if action == "send" and (pending is not None or not chat.draft.strip()):
+            return
+        if action in ("retry", "recover"):
+            if pending is None or ((pending.id in chat.closed_ids) != (action == "recover")):
+                return
+        self._conversations[group_id] = replace(chat, busy=True, status="Working…")
+        self._show(self._state)
+        self._worker.request_chat(ChatRequest(
+            group_id, action, chat.draft if action == "send" else "",
+            pending.id if pending is not None and action in ("retry", "recover") else None,
+        ))
+
+    def _show_chat(self, result: ChatResult) -> None:
+        group_id = result.request.group_id
+        if not any(group.id == group_id for group in self._state.groups.confirmed):
+            return
+        chat = self._conversations.get(group_id, Conversation())
+        history = chat.history if result.history is None else result.history
+        closed_ids = set(chat.closed_ids)
+        if result.closed_id is not None:
+            closed_ids.add(result.closed_id)
+        closed_ids &= {entry.id for entry in history if entry.index is None}
+        draft = "" if result.saved_draft and chat.draft == result.request.body else chat.draft
+        background = result.request.action == "live"
+        status = result.status
+        if background and (chat.busy or (chat.pending is not None and status == "Up to date.")):
+            status = chat.status
+        self._conversations[group_id] = Conversation(
+            history, status, draft, chat.busy if background else False, frozenset(closed_ids),
+        )
+        if group_id == self._state.selected_group_id:
+            self._show(self._state)
 
     def select_user(self, user_id: str | None) -> None:
         if self._closed or user_id == self._state.selected_user_id:
@@ -549,7 +756,9 @@ class SignupController:
             result = self._worker.results.get_nowait()
         except Empty:
             return
-        if isinstance(result, MembershipResult):
+        if isinstance(result, ChatResult):
+            self._show_chat(result)
+        elif isinstance(result, MembershipResult):
             self._show_membership(result)
         elif isinstance(result, InvitationResult):
             self._show_invitations(result)
@@ -567,10 +776,12 @@ class SignupController:
         elif isinstance(result, GroupResult):
             groups = result.lists or self._state.groups
             selected = self._state.selected_group_id
-            if not any(group.id == selected for group in groups.confirmed):
+            membership_status = self._state.membership_status
+            if selected is not None and not any(group.id == selected for group in groups.confirmed):
                 selected = None
+                membership_status = "The selected group is no longer active. Choose another group."
             self._show(replace(
-                self._state, groups=groups, selected_group_id=selected,
+                self._state, groups=groups, selected_group_id=selected, membership_status=membership_status,
                 group_status=result.status, group_busy=False,
             ))
         elif result.profile is not None:
@@ -589,8 +800,8 @@ class SignupController:
         self._worker.close()
 
     def _show(self, state: SignupState) -> None:
-        self._state = state
-        self._render(state)
+        self._state = replace(state, chat=self._conversations.get(state.selected_group_id or "", Conversation()))
+        self._render(self._state)
 
 
 class SignupFrontend:
@@ -731,7 +942,47 @@ class SignupFrontend:
         self._shown_invitations: tuple[ServerInvitation, ...] = ()
         self._invitation_users: tuple[UserProfile, ...] = ()
 
+        ttk.Button(groups, text="Open chat", command=self._open_chat).pack(anchor="w", pady=(5, 0))
+        self._chat_tab: ttk.Frame = ttk.Frame(self._tabs, padding=8)
+        self._tabs.add(self._chat_tab, text="Chat")
+        self._chat_group: ttk.Combobox = ttk.Combobox(self._chat_tab, state="readonly")
+        self._chat_group.pack(fill="x", pady=(0, 4))
+        self._chat_group_ids: tuple[str, ...] = ()
+        _ = self._chat_group.bind("<<ComboboxSelected>>", lambda _event: self._select_chat_group())
+        transcript = ttk.Frame(self._chat_tab)
+        transcript.pack(fill="both", expand=True)
+        self._chat_text: tk.Text = tk.Text(transcript, height=11, wrap="word", state="disabled")
+        def scroll_chat(action: str, amount: str, units: Literal["units", "pages"] = "units") -> None:
+            if action == "moveto":
+                self._chat_text.yview_moveto(float(amount))
+            else:
+                self._chat_text.yview_scroll(int(amount), units)
+
+        chat_scrollbar = ttk.Scrollbar(transcript, orient="vertical", command=scroll_chat)
+        _ = self._chat_text.configure(yscrollcommand=chat_scrollbar.set)
+        chat_scrollbar.pack(side="right", fill="y")
+        self._chat_text.pack(fill="both", expand=True, side="left")
+        self._shown_chat: tuple[ChatEntry, ...] = ()
+        self._draft: tk.StringVar = tk.StringVar(master=root)
+        self._chat_entry: ttk.Entry = ttk.Entry(self._chat_tab, textvariable=self._draft)
+        self._chat_entry.pack(fill="x", pady=(5, 0))
+        actions = ttk.Frame(self._chat_tab)
+        actions.pack(fill="x", pady=4)
+        self._chat_buttons: dict[ChatAction, ttk.Button] = {}
+        labels: tuple[tuple[ChatAction, str], ...] = (
+            ("send", "Send"), ("sync", "Sync"), ("retry", "Retry"), ("recover", "Recover"),
+        )
+        for action, label in labels:
+            button = ttk.Button(actions, text=label, command=self._chat_command(action))
+            button.pack(side="left", padx=(0, 5))
+            self._chat_buttons[action] = button
+        self._chat_status: tk.StringVar = tk.StringVar(master=root)
+        ttk.Label(self._chat_tab, textvariable=self._chat_status, wraplength=480).pack(anchor="w")
+        _ = self._chat_entry.bind("<Return>", lambda _event: self._controller.request_chat("send"))
+
         self._controller: SignupController = SignupController(worker, self._render)
+        _ = self._draft.trace_add("write", self._draft_changed)
+        _ = self._tabs.bind("<<NotebookTabChanged>>", lambda _event: self._load_visible_chat())
         self._poll_id: str = root.after(50, self._poll)
         _ = root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -838,6 +1089,7 @@ class SignupFrontend:
                 self._render_directory(state)
                 self._render_invitations(state)
                 self._render_membership(state)
+                self._render_chat(state)
             return
         was_hidden = not self._form.winfo_manager()
         self._form.pack(fill="x", before=self._status_label)
@@ -846,6 +1098,65 @@ class SignupFrontend:
         _ = self._button.configure(state=widget_state)
         if was_hidden:
             self._name.focus_set()
+
+    def _chat_command(self, action: ChatAction) -> Callable[[], None]:
+        return lambda: self._controller.request_chat(action)
+
+    def _draft_changed(self, *_args: str) -> None:
+        self._controller.edit_draft(self._draft.get())
+
+    def _open_chat(self) -> None:
+        _ = cast(str, self._tabs.select(str(self._chat_tab)))  # pyright: ignore[reportUnknownMemberType]
+        self._controller.request_chat("history")
+
+    def _load_visible_chat(self) -> None:
+        selected = cast(str, self._tabs.select())  # pyright: ignore[reportUnknownMemberType]
+        if selected == str(self._chat_tab):
+            self._controller.request_chat("history")
+
+    def _select_chat_group(self) -> None:
+        index = self._chat_group.current()
+        if 0 <= index < len(self._chat_group_ids):
+            self._controller.select_group(self._chat_group_ids[index])
+            self._controller.request_chat("history")
+
+    def _render_chat(self, state: SignupState) -> None:
+        groups = state.groups.confirmed
+        self._chat_group_ids = tuple(group.id for group in groups)
+        _ = self._chat_group.configure(values=tuple(f"{group.name} ({group.id})" for group in groups))
+        group_id, chat = state.selected_group_id, state.chat
+        if group_id in self._chat_group_ids:
+            _ = self._chat_group.current(self._chat_group_ids.index(group_id))
+        else:
+            self._chat_group.set("")
+        if self._shown_chat != chat.history:
+            self._shown_chat = chat.history
+            _ = self._chat_text.configure(state="normal")
+            self._chat_text.delete("1.0", "end")
+            for row in chat.history:
+                sender = "You" if state.profile is not None and row.sender == state.profile.id else row.sender
+                pending = " (pending)" if row.index is None else ""
+                self._chat_text.insert("end", f"{sender}{pending}: {row.body}\n")
+            _ = self._chat_text.configure(state="disabled")
+            self._chat_text.see("end")
+        if self._draft.get() != chat.draft:
+            self._draft.set(chat.draft)
+        ready = group_id is not None and not chat.busy
+        pending_row = chat.pending
+        closed = pending_row is not None and pending_row.id in chat.closed_ids
+        _ = self._chat_entry.configure(state="normal" if ready and pending_row is None else "disabled")
+        enabled_actions: tuple[tuple[ChatAction, bool], ...] = (
+            ("send", ready and pending_row is None),
+            ("sync", ready),
+            ("retry", ready and pending_row is not None and not closed),
+            ("recover", ready and closed),
+        )
+        for action, enabled in enabled_actions:
+            _ = self._chat_buttons[action].configure(state="normal" if enabled else "disabled")
+        self._chat_status.set(chat.status or (
+            "Select an active group." if group_id is None else
+            "Pending send. Retry to confirm the archive receipt." if pending_row is not None else ""
+        ))
 
     def _render_groups(self, state: SignupState) -> None:
         self._group_status.set(state.group_status)
