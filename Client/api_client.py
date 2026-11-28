@@ -1,4 +1,4 @@
-"""Synchronous HTTP transport for signup, the user directory, and group registration."""
+"""Synchronous HTTP transport for signup, groups, the user directory, and invitations."""
 
 from base64 import b64decode, b64encode
 from collections.abc import Callable
@@ -14,6 +14,7 @@ from .models.group_registration_result import GroupRegistrationResult
 from .models.registered_user import RegisteredUser
 from .models.registration_challenge import RegistrationChallenge
 from .models.registration_result import RegistrationResult
+from .models.server_invitation import ServerInvitation
 from .models.user_profile import UserProfile
 
 _T = TypeVar("_T")
@@ -69,7 +70,7 @@ class ApiHttpError(ApiClientError):
 class ApiMalformedResponseError(ApiClientError):
     """The server returned a successful status with an invalid response."""
 
-    def __init__(self, status_code: int, retry_after: str | None) -> None:
+    def __init__(self, status_code: int | None, retry_after: str | None) -> None:
         super().__init__(
             "The server returned a malformed response.",
             status_code=status_code,
@@ -143,6 +144,33 @@ def _parse_group(value: object) -> GroupRegistrationResult:
     )
 
 
+def _parse_invitation(value: object) -> ServerInvitation:
+    data = _object(value)
+    status = data.get("status")
+    if status not in ("pending", "accepted", "declined", "claimed", "completed", "expired"):
+        raise ValueError
+    joined_epoch = data.get("joined_epoch")
+    if joined_epoch is not None and (type(joined_epoch) is not int or joined_epoch < 0):
+        raise ValueError
+    return ServerInvitation(
+        invitation_id=UUID(_text(data, "invitation_id")),
+        group_id=_text(data, "group_id"),
+        group_name=_text(data, "group_name"),
+        inviter_user_id=_text(data, "inviter_user_id"),
+        invitee_user_id=_text(data, "invitee_user_id"),
+        status=status,
+        created_at=datetime.fromisoformat(_text(data, "created_at")),
+        expires_at=datetime.fromisoformat(_text(data, "expires_at")),
+        joined_epoch=joined_epoch,
+    )
+
+
+def _parse_invitations(value: object) -> list[ServerInvitation]:
+    if not isinstance(value, list):
+        raise ValueError
+    return [_parse_invitation(entry) for entry in cast(list[object], value)]
+
+
 class ApiClient:
     """Call API endpoints using an HTTP(S) origin without /api."""
 
@@ -207,6 +235,20 @@ class ApiClient:
             payload={"group_name": group_name}, headers={"Authorization": f"Bearer {api_token}"},
         )
 
+    def create_invitation(self, api_token: str, group_id: str, invitee_user_id: str) -> ServerInvitation:
+        return self._request(
+            "POST", f"/api/groups/{quote(group_id, safe='')}/invitations", (200, 201), _parse_invitation,
+            payload={"invitee_user_id": invitee_user_id}, headers={"Authorization": f"Bearer {api_token}"},
+            error_message="The invitation could not be sent.",
+        )
+
+    def list_invitations(self, api_token: str) -> list[ServerInvitation]:
+        return self._request(
+            "GET", "/api/invitations", 200, _parse_invitations,
+            headers={"Authorization": f"Bearer {api_token}"},
+            error_message="The invitations could not be loaded.",
+        )
+
     def _post(self, path: str, payload: dict[str, str], parse: Callable[[object], _T]) -> _T:
         return self._request("POST", path, 201, parse, payload=payload)
 
@@ -214,11 +256,12 @@ class ApiClient:
         self,
         method: str,
         path: str,
-        expected_status: int,
+        expected_status: int | tuple[int, ...],
         parse: Callable[[object], _T],
         *,
         payload: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
+        error_message: str | None = None,
     ) -> _T:
         try:
             response = self._client.request(method, path, json=payload, headers=headers)
@@ -228,9 +271,11 @@ class ApiClient:
             raise ApiTransportError(timed_out=False) from None
 
         retry_after = response.headers["Retry-After"] if "Retry-After" in response.headers else None
-        if response.status_code != expected_status:
-            message = "The group registration request failed." if method == "PUT" else None
-            raise ApiHttpError(response.status_code, retry_after, directory=path == "/api/users", message=message)
+        allowed_statuses = (expected_status,) if isinstance(expected_status, int) else expected_status
+        if response.status_code not in allowed_statuses:
+            if error_message is None and method == "PUT":
+                error_message = "The group registration request failed."
+            raise ApiHttpError(response.status_code, retry_after, directory=path == "/api/users", message=error_message)
 
         try:
             return parse(cast(object, response.json()))

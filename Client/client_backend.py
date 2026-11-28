@@ -16,6 +16,7 @@ from .identity import IdentityService
 from .models.group_summary import GroupSummary
 from .models.local_group import LocalGroup
 from .models.local_identity import LocalIdentity
+from .models.server_invitation import ServerInvitation
 from .models.user_profile import UserProfile
 from .state_store import ClientStateStore
 
@@ -124,6 +125,27 @@ class ClientBackend:
             raise GroupStateMismatch("The server group has advanced beyond the saved epoch-zero state.")
         self._state_store.confirm_group(summary.id, summary.founder_id)
         return summary
+
+    def invite_user(self, group_id: str, user_id: str) -> ServerInvitation:
+        identity, token = self._registered_identity()
+        if user_id == identity.profile.id:
+            raise ValueError("You cannot invite yourself.")
+        if not user_id.strip() or "\x00" in user_id:
+            raise ValueError("Select a valid user to invite.")
+        group = self._owned_group(group_id, identity)
+        if group.status != "confirmed":
+            raise ValueError("Register this group before inviting users.")
+
+        invitation = self._api_client.create_invitation(token, group.summary.id, user_id)
+        if (invitation.group_id, invitation.group_name, invitation.invitee_user_id, invitation.inviter_user_id) != (
+            group.summary.id, group.summary.name, user_id, identity.profile.id,
+        ):
+            raise ApiMalformedResponseError(status_code=None, retry_after=None)
+        return invitation
+
+    def list_invitations(self) -> list[ServerInvitation]:
+        _, token = self._registered_identity()
+        return self._api_client.list_invitations(token)
 
     def register(self, display_name: str) -> UserProfile:
         name = display_name.strip()

@@ -1,13 +1,17 @@
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
 from queue import Queue
 from threading import get_ident
 from time import monotonic, sleep
+from uuid import UUID
 
 import pytest
 
 from Client.api_client import ApiHttpError, ApiTransportError
 from Client.models.group_summary import GroupSummary
+from Client.models.server_invitation import ServerInvitation
 from Client.models.user_profile import UserProfile
 from Client.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
 
@@ -28,6 +32,10 @@ class FakeBackend:
         self.group_lists: GroupLists = GroupLists()
         self.group_requests: Queue[tuple[str, str]] = Queue()
         self.group_results: Queue[GroupSummary | Exception] = Queue()
+        self.invite_requests: Queue[tuple[str, str]] = Queue()
+        self.invite_results: Queue[ServerInvitation] = Queue()
+        self.invitation_refreshes: Queue[None] = Queue()
+        self.invitation_results: Queue[list[ServerInvitation] | Exception] = Queue()
 
     @contextmanager
     def open(self) -> Generator["FakeBackend", None, None]:
@@ -74,6 +82,18 @@ class FakeBackend:
 
     def _group_result(self) -> GroupSummary:
         result = self.group_results.get(timeout=3)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+    def invite_user(self, group_id: str, user_id: str) -> ServerInvitation:
+        self.invite_requests.put((group_id, user_id))
+        return self.invite_results.get(timeout=3)
+
+    def list_invitations(self) -> list[ServerInvitation]:
+        self.invitation_refreshes.put(None)
+        result = self.invitation_results.get(timeout=3)
         if isinstance(result, Exception):
             raise result
         return result
@@ -301,3 +321,87 @@ def test_group_lists_load_after_signup_and_ignore_results_after_close() -> None:
         before = list(states)
         controller.poll()
         assert states == before
+
+
+def _server_invitation(*, incoming: bool) -> ServerInvitation:
+    timestamp = datetime(2026, 11, 28, tzinfo=UTC)
+    inviter, invitee = ("unknown-user", _PROFILE.id) if incoming else (_PROFILE.id, _FIRST_PEER.id)
+    return ServerInvitation(
+        UUID(int=1 if incoming else 2), "group-2", "Same title", inviter, invitee, "pending", timestamp, timestamp,
+    )
+
+
+def test_invitations_use_selected_ids_and_update_existing_row() -> None:
+    backend = FakeBackend(_PROFILE)
+    groups = (
+        GroupSummary("group-1", "Same title", _PROFILE.id),
+        GroupSummary("group-2", "Same title", _PROFILE.id),
+    )
+    backend.group_lists = GroupLists(groups, ())
+    pending = _server_invitation(incoming=False)
+    with _start(backend) as (controller, _, states):
+        _ = _poll_next(controller, states)
+        assert backend.invitation_refreshes.empty()
+        controller.select_group("group-2")
+        controller.select_user(_FIRST_PEER.id)
+        controller.invite_user()
+        assert backend.invite_requests.empty()
+
+        controller.refresh_directory()
+        backend.refreshes.get(timeout=3)
+        backend.directory_results.put([_FIRST_PEER, UserProfile("same-name", _FIRST_PEER.display_name)])
+        _ = _poll_next(controller, states)
+        controller.select_user(_FIRST_PEER.id)
+        controller.invite_user()
+        assert backend.invite_requests.get(timeout=3) == ("group-2", _FIRST_PEER.id)
+        controller.invite_user()
+        controller.refresh_invitations()
+        assert states[-1].invitation_busy
+        backend.invite_results.put(pending)
+        assert _poll_next(controller, states).outgoing() == (pending,)
+
+        accepted = replace(pending, status="accepted")
+        controller.invite_user()
+        assert backend.invite_requests.get(timeout=3) == ("group-2", _FIRST_PEER.id)
+        backend.invite_results.put(accepted)
+        state = _poll_next(controller, states)
+        assert state.outgoing() == (accepted,)
+        assert state.incoming() == ()
+        assert state.invitation_status == "Invitation status: accepted."
+    assert backend.invite_requests.empty()
+    assert backend.invitation_refreshes.empty()
+
+
+def test_refresh_classifies_invitations_preserves_rows_on_failure_and_ignores_late_results() -> None:
+    backend = FakeBackend(_PROFILE)
+    incoming = _server_invitation(incoming=True)
+    outgoing = _server_invitation(incoming=False)
+    with _start(backend) as (controller, worker, states):
+        _ = _poll_next(controller, states)
+        assert backend.invitation_refreshes.empty()
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        controller.refresh_invitations()
+        backend.invitation_results.put([incoming, outgoing])
+        state = _poll_next(controller, states)
+        assert state.incoming() == (incoming,)
+        assert state.outgoing() == (outgoing,)
+        assert state.users == ()
+
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        backend.invitation_results.put(ApiTransportError(timed_out=True))
+        state = _poll_next(controller, states)
+        assert state.invitations == (incoming, outgoing)
+        assert "Could not reach" in state.invitation_status
+        assert not state.invitation_busy
+
+        controller.refresh_invitations()
+        backend.invitation_refreshes.get(timeout=3)
+        controller.close()
+        backend.invitation_results.put([])
+        worker.join()
+        before = list(states)
+        controller.poll()
+        assert states == before
+    assert backend.invitation_refreshes.empty()

@@ -17,6 +17,9 @@ Group coverage includes v1-to-v2 migration, authenticated PUT registration,
 retry after a lost response, local founder snapshot restoration, and Tkinter
 group-list coordination with the backend worker.
 
+Invitation coverage includes server status parsing, per-request authentication,
+founder and recipient validation, and Tkinter Incoming and Outgoing updates.
+
 The current suite runs offline and requires neither a display nor a server.
 """
 

@@ -454,3 +454,50 @@ def test_failed_group_confirmation_keeps_pending_snapshot(store: ClientStateStor
         group, = backend.list_pending_groups()
         assert backend.list_groups() == []
         assert backend.restore_group_state(group.id).group_id == group.id
+
+
+def test_invite_requires_confirmed_owned_group_and_another_user(store: ClientStateStore) -> None:
+    profile = _save_account(store)
+    store.save_pending_group(LocalGroup(GroupSummary("own", "Title", profile.id), b"snapshot"))
+    store.save_pending_group(LocalGroup(GroupSummary("other", "Title", "other-founder"), b"snapshot"))
+    store.confirm_group("other", "other-founder")
+    with _backend(store, _no_requests) as backend:
+        with pytest.raises(ValueError, match="Register this group"):
+            _ = backend.invite_user("own", "bob")
+        with pytest.raises(ValueError, match="not found for this account"):
+            _ = backend.invite_user("other", "bob")
+        store.confirm_group("own", profile.id)
+        with pytest.raises(ValueError, match="cannot invite yourself"):
+            _ = backend.invite_user("own", profile.id)
+
+
+@pytest.mark.parametrize("mismatch", [None, "group_id", "group_name", "inviter_user_id", "invitee_user_id"])
+def test_invitation_uses_saved_token_and_validates_response(store: ClientStateStore, mismatch: str | None) -> None:
+    profile = _save_account(store)
+    store.save_pending_group(LocalGroup(GroupSummary("own", "Title", profile.id), b"snapshot"))
+    store.confirm_group("own", profile.id)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        invitation = {
+            "invitation_id": str(_FIRST_ID), "group_id": "own", "group_name": "Title",
+            "inviter_user_id": profile.id, "invitee_user_id": "bob", "status": "accepted",
+            "created_at": "2026-12-01T12:00:00Z", "expires_at": "2026-12-01T13:00:00Z",
+        }
+        if request.method == "GET":
+            assert request.url.path == "/api/invitations"
+            return httpx.Response(200, json=[invitation])
+        assert request.url.path == "/api/groups/own/invitations"
+        assert _body(request) == {"invitee_user_id": "bob"}
+        if mismatch is not None:
+            invitation[mismatch] = "wrong"
+        return httpx.Response(200, json=invitation)
+
+    with _backend(store, handle) as backend:
+        if mismatch is not None:
+            with pytest.raises(ApiMalformedResponseError):
+                _ = backend.invite_user("own", "bob")
+        else:
+            sent = backend.invite_user("own", "bob")
+            assert sent.status == "accepted"
+            assert backend.list_invitations() == [sent]

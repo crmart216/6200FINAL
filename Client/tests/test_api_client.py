@@ -11,6 +11,7 @@ from Client.models.group_registration_result import GroupRegistrationResult
 from Client.models.registered_user import RegisteredUser
 from Client.models.registration_challenge import RegistrationChallenge
 from Client.models.registration_result import RegistrationResult
+from Client.models.server_invitation import ServerInvitation
 from Client.models.user_profile import UserProfile
 
 _ORIGIN = "http://server:8000"
@@ -300,4 +301,91 @@ def test_register_group_preserves_typed_errors(status: int) -> None:
         with pytest.raises(ApiMalformedResponseError if status == 200 else ApiHttpError) as error:
             _ = client.register_group(_TOKEN, "group-id", "Name")
     assert error.value.status_code == status
+    assert _TOKEN not in str(error.value)
+
+
+def _invitation_data() -> dict[str, object]:
+    return {
+        "invitation_id": str(_CHALLENGE_ID),
+        "group_id": "group-id",
+        "group_name": "Équipe",
+        "inviter_user_id": _PROFILE.id,
+        "invitee_user_id": "bob",
+        "status": "pending",
+        "created_at": "2026-11-28T14:00:00Z",
+        "expires_at": "2026-11-28T15:00:00Z",
+    }
+
+
+@pytest.mark.parametrize("code,status", [(201, "pending"), (200, "accepted")])
+def test_create_invitation_accepts_both_success_codes(code: int, status: str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/api/groups/group-id/invitations"
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        assert loads(request.content) == {"invitee_user_id": "bob"}
+        return httpx.Response(code, json={**_invitation_data(), "status": status})
+
+    with closing(ApiClient(_ORIGIN, transport=httpx.MockTransport(handle))) as client:
+        invitation = client.create_invitation(_TOKEN, "group-id", "bob")
+    assert isinstance(invitation, ServerInvitation)
+    assert invitation.invitation_id == _CHALLENGE_ID
+    assert invitation.status == status
+    assert invitation.joined_epoch is None
+    assert invitation.created_at == datetime(2026, 11, 28, 14, tzinfo=UTC)
+    assert invitation.expires_at == datetime(2026, 11, 28, 15, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_list_invitations_fetches_both_directions(empty: bool) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/invitations"
+        assert not request.url.query
+        assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+        items = [
+            _invitation_data(),
+            {
+                **_invitation_data(), "invitation_id": str(UUID(int=2)), "inviter_user_id": "alice",
+                "invitee_user_id": _PROFILE.id, "status": "completed", "joined_epoch": 1,
+            },
+        ]
+        return httpx.Response(200, json=[] if empty else items)
+
+    with closing(ApiClient(_ORIGIN, transport=httpx.MockTransport(handle))) as client:
+        invitations = client.list_invitations(_TOKEN)
+    if empty:
+        assert invitations == []
+    else:
+        assert [item.status for item in invitations] == ["pending", "completed"]
+        assert invitations[0].inviter_user_id == _PROFILE.id
+        assert invitations[1].invitee_user_id == _PROFILE.id
+        assert invitations[1].joined_epoch == 1
+
+
+@pytest.mark.parametrize("response", [
+    {},
+    [None],
+    [{**_invitation_data(), "invitation_id": "bad"}],
+    [{**_invitation_data(), "status": "joining"}],
+    [{**_invitation_data(), "expires_at": "bad"}],
+    [{**_invitation_data(), "joined_epoch": True}],
+])
+def test_list_invitations_rejects_malformed_data(response: object) -> None:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json=response))
+    with closing(ApiClient(_ORIGIN, transport=transport)) as client:
+        with pytest.raises(ApiMalformedResponseError) as error:
+            _ = client.list_invitations(_TOKEN)
+    assert error.value.status_code == 200
+
+
+def test_invitation_rate_limit_keeps_retry_after_without_leaking_body() -> None:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(
+        429, headers={"Retry-After": "60"}, json={"detail": _TOKEN},
+    ))
+    with closing(ApiClient(_ORIGIN, transport=transport)) as client:
+        with pytest.raises(ApiHttpError) as error:
+            _ = client.create_invitation(_TOKEN, "group-id", "bob")
+    assert error.value.status_code == 429
+    assert error.value.retry_after == "60"
     assert _TOKEN not in str(error.value)
