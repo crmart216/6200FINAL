@@ -14,7 +14,7 @@ from uuid import uuid4
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
-from .protocol_snapshot import ProtocolSnapshot
+from .protocol_events import ProtocolFeed, SnapshotStart
 
 _VERSION = 1
 _LOCAL_ORIGIN = compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?")
@@ -79,40 +79,67 @@ def _subscription(frame: str | bytes) -> str:
     return group_id
 
 
-SnapshotReader = Callable[[str], Future[ProtocolSnapshot | None]]
+SnapshotReader = Callable[[str], Future[SnapshotStart | None]]
 
 
 @contextmanager
 def listen_protocol(
     settings: ProtocolWsSettings | None, read_snapshot: SnapshotReader,
+    feed: ProtocolFeed | None = None,
 ) -> Generator[int | None, None, None]:
     if settings is None:
         yield None
         return
 
-    async def respond(frame: str | bytes) -> dict[str, object]:
+    async def subscribe(group_id: str) -> SnapshotStart:
         try:
-            group_id = _subscription(frame)
-            try:
-                snapshot = await asyncio.wait_for(asyncio.wrap_future(read_snapshot(group_id)), timeout=3)
-            except Exception:
-                raise _RequestError("snapshot_unavailable", "Could not read the local snapshot. Try again.") from None
-            if snapshot is None:
-                raise _RequestError("unknown_group", "No applied local state is available for that group.")
-        except _RequestError as error:
-            return {"type": "error", "code": error.code, "message": str(error)}
-        return {"type": "snapshot", "snapshot": snapshot}
+            start = await asyncio.wait_for(asyncio.wrap_future(read_snapshot(group_id)), timeout=3)
+        except Exception:
+            raise _RequestError("snapshot_unavailable", "Could not read the local snapshot. Try again.") from None
+        if start is None:
+            raise _RequestError("unknown_group", "No applied local state is available for that group.")
+        return start
 
     async def observe(socket: ServerConnection) -> None:
         stream_id = str(uuid4())
         sequence = 0
+        group_id: str | None = None
+        cursor = 0
+
+        async def send(payload: Mapping[str, object]) -> None:
+            nonlocal sequence
+            sequence += 1
+            await socket.send(dumps({
+                "version": _VERSION, "stream_id": stream_id, "sequence": sequence, **payload,
+            }))
+
         try:
-            async for frame in socket:
-                payload = await respond(frame)
-                sequence += 1
-                await socket.send(dumps({
-                    "version": _VERSION, "stream_id": stream_id, "sequence": sequence, **payload,
-                }))
+            while True:
+                try:
+                    subscribed = group_id is not None and feed is not None
+                    frame = await asyncio.wait_for(socket.recv(), timeout=0.05 if subscribed else None)
+                except TimeoutError:
+                    pass
+                else:
+                    try:
+                        requested_group = _subscription(frame)
+                        group_id = None
+                        start = await subscribe(requested_group)
+                    except _RequestError as error:
+                        await send({"type": "error", "code": error.code, "message": str(error)})
+                    else:
+                        await send({"type": "snapshot", "snapshot": start.snapshot})
+                        group_id, cursor = requested_group, start.cursor
+
+                if feed is not None and group_id is not None:
+                    cursor, events = feed.after(cursor, group_id)
+                    if events is None:
+                        group_id = None
+                        await send({"type": "error", "code": "event_gap",
+                                    "message": "Event history was lost. Subscribe again for a fresh snapshot."})
+                    else:
+                        for event in events:
+                            await send(event)
         except ConnectionClosed:
             pass
 

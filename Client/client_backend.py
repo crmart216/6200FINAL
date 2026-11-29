@@ -26,6 +26,7 @@ from .models.local_invitation_package import LocalInvitationPackage
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
+from .protocol_events import ProtocolFeed
 from .protocol_snapshot import ProtocolSnapshot, build_snapshot
 from .state_store import ClientStateStore
 
@@ -44,6 +45,7 @@ class ClientBackend:
         api_client: ApiClient,
         websocket_url: str,
         demo_capture: bool = False,
+        protocol_feed: ProtocolFeed | None = None,
     ) -> None:
         self._state_store: ClientStateStore = state_store
         self._identity_service: IdentityService = identity_service
@@ -52,11 +54,11 @@ class ClientBackend:
         self._key_packages: KeyPackageService = KeyPackageService()
         self._groups: GroupService = GroupService(self._key_packages, TreeKeyService())
         self._membership: MembershipService = MembershipService(
-            self._state_store, self._api_client, self._groups, self._key_packages,
+            self._state_store, self._api_client, self._groups, self._key_packages, protocol_feed,
         )
 
         self._demo_capture: bool = demo_capture
-        self._chat: ChatService = ChatService(state_store, api_client, self._membership)
+        self._chat: ChatService = ChatService(state_store, api_client, self._membership, protocol_feed)
         self._membership.before_advance = self._chat.drain_closed_epoch
 
     def get_registered_profile(self) -> UserProfile | None:

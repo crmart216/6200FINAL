@@ -351,12 +351,12 @@ class ClientStateStore:
     def apply_membership(
         self, group: LocalGroup, membership: AppliedMembership, user_id: str, *,
         previous_epoch: int | None, delivery_id: UUID | None = None, finish_stage: bool = False,
-    ) -> None:
+    ) -> bool:
         group_id = group.summary.id
         with self._connection:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             if delivery_id is not None and self.membership_delivery_applied(delivery_id):
-                return
+                return False
             existing = self.load_group(group_id)
             applied = self.load_membership(group_id)
             actual_epoch = applied.epoch if applied else 0 if existing else None
@@ -388,6 +388,7 @@ class ClientStateStore:
                 )
             if finish_stage:
                 _ = self._connection.execute("DELETE FROM staged_membership WHERE group_id = ?", (group_id,))
+        return True
 
     def chat_snapshot(self, gid: str, epoch: int) -> bytes | None:
         row = cast(tuple[bytes] | None, self._connection.execute(
@@ -429,14 +430,20 @@ class ClientStateStore:
                  packet.ciphertext, entry.index, str(entry.replaces) if entry.replaces else None))
             _ = self._connection.execute("INSERT OR REPLACE INTO chat_epoch VALUES(?,?,?)", (gid,packet.epoch,after))
 
-    def confirm_chat(self, entry: ChatEntry, index: int) -> None:
+    def confirm_chat(self, entry: ChatEntry, index: int) -> bool:
+        envelope = (entry.packet.group_id, str(entry.id), entry.packet.epoch,
+                    entry.packet.encrypted_sender_data, entry.packet.ciphertext)
         with self._connection:
             changed = self._connection.execute(
-                "UPDATE chat_entry SET idx=? WHERE gid=? AND mid=? AND epoch=? AND metadata=? AND ciphertext=? AND (idx IS NULL OR idx=?)",
-                (index, entry.packet.group_id, str(entry.id), entry.packet.epoch,
-                 entry.packet.encrypted_sender_data, entry.packet.ciphertext, index))
-            if changed.rowcount != 1:
+                """UPDATE chat_entry SET idx=? WHERE gid=? AND mid=? AND epoch=?
+                   AND metadata=? AND ciphertext=? AND idx IS NULL""", (index, *envelope))
+            if changed.rowcount == 1:
+                return True
+            if self._connection.execute(
+                """SELECT 1 FROM chat_entry WHERE gid=? AND mid=? AND epoch=?
+                   AND metadata=? AND ciphertext=? AND idx=?""", (*envelope, index)).fetchone() is None:
                 raise ValueError("The archived message differs from the saved envelope.")
+            return False
 
     def close(self) -> None:
         self._connection.close()

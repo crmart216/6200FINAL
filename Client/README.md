@@ -63,7 +63,7 @@ hints and reconnects. **Sync** can also be requested manually.
 
 ## Protocol visualizer WebSocket
 
-Real-mode clients can serve read-only snapshots on a dedicated WebSocket
+Real-mode clients can serve read-only snapshots and events on a dedicated WebSocket
 at `ws://<bind-host>:<bind-port>/`. Set these variables in the client
 process environment.
 
@@ -100,16 +100,24 @@ group ID shown by **Copy group ID** in the client.
 ```
 
 The listener serves confirmed groups with active, locally applied state.
-Each subscription reads the current local state on the client worker and
-returns one snapshot. Send another subscription on the same connection or
-after reconnecting to refresh. Version 1 sends replies only in response to
-requests.
+The client worker captures the current snapshot and the event position
+together. The listener sends the snapshot first, followed by events for
+that group committed after the snapshot. Only one group is subscribed per
+connection. A new `subscribe` request replaces the prior subscription,
+and its snapshot marks the start of the new subscription.
 
-Every reply includes `version` (integer `1`), `type` (`snapshot` or
-`error`), `stream_id` (a UUID unique to the connection), and `sequence`
-(an integer starting at 1 and incrementing for every reply, including
-errors). A new connection gets a new stream ID and sequence. Resubscribing
-on an open connection continues its sequence.
+Every server frame includes `version` (integer `1`), `type`, `stream_id`
+(a UUID unique to the connection), and `sequence` (an integer starting
+at 1 and incrementing for every outgoing frame, including errors). A new
+connection gets a new stream ID and sequence and requires a subscription.
+Resubscribing on an open connection continues its sequence.
+
+Each client retains the latest 64 events across its groups in memory.
+If a subscriber falls behind that buffer, the listener sends an error
+with code `event_gap` and clears the subscription. Subscribe again for a
+fresh snapshot, including after reconnecting. The feed resumes from the
+new snapshot and has no historical replay. Socket writes run independently
+of chat processing.
 
 A `snapshot` reply adds the following fields under `snapshot`.
 
@@ -136,8 +144,65 @@ Each node contains exactly these fields.
 An `error` reply adds `code` and `message` strings. Codes are
 `invalid_request` for malformed or invalid input, `unsupported_version`,
 `unsupported_request`, `unknown_group` for an unavailable local group,
-and `snapshot_unavailable` when a local read fails or times out.
+`snapshot_unavailable` when a local read fails or times out, and
+`event_gap` for a subscription that fell behind the buffer.
 Messages over 1 KiB are closed by the WebSocket transport with code 1009.
+
+### Message and epoch events
+
+Both `message_sent` and `message_received` add these fields at the top
+level, alongside the common frame fields.
+
+| Field | Meaning |
+| --- | --- |
+| `group_id`, `message_id` | String identifiers. Use the pair to correlate the send and receive across clients. |
+| `epoch` | Epoch that produced the message, including when a receipt arrives late. |
+| `sender_leaf`, `generation` | Zero-based sender leaf and the generation used, each `null` when unavailable. |
+| `transcript_index` | Archive position, or `null` if unavailable. |
+| `trace` | An object with `kind: "synthetic"`, `input_chain`, `message_key`, `nonce`, and `next_chain`, or `null` when the generation or leaf is unavailable. |
+
+Each chain object contains `generation` and `value`. The input uses
+generation g and the next chain uses g+1. All display values are labeled
+synthetic by the trace's `kind` field. The samples use SHA-256 hex based
+on the group ID, epoch, sender leaf, generation, and output label, with
+the message ID also used for key and nonce samples. The two clients
+produce matching samples, and a sender's next chain matches the input
+chain for its next message in the same epoch. No raw key, nonce, chain
+secret, credential, or plaintext is included. If an outgoing retry's
+saved ratchet has been retired, its trace can be unavailable.
+
+`message_sent` follows the first saved archive receipt, including a
+receipt recovered by retry or sync. `message_received` follows the
+authenticated decrypt and local commit. Failed processing and repeated
+receipt or transcript entries produce no additional success events.
+
+An `epoch_applied` event adds these top-level fields.
+
+| Field | Meaning |
+| --- | --- |
+| `group_id` | Group whose local epoch changed. |
+| `previous_epoch`, `epoch` | Previous and newly applied epochs. The previous epoch is `null` on a first join. |
+| `snapshot` | Refreshed snapshot with tree and counters, or `null` if the client was removed. |
+| `changed_public_node_ids` | Sorted node IDs whose tree links or public key fingerprints changed, including inserted or removed nodes. `null` when either tree is unavailable. |
+| `membership_changes` | A list of objects with `leaf_index`, `previous_member_id`, and `member_id`. Member IDs are `null` for vacant or absent positions. The list is `null` if there was no previous roster and empty if membership stayed the same. |
+
+### Two-client rotation rehearsal
+
+1. Launch Alice and Bob on the separate observer ports above. Create a
+   fresh group as Alice, add Bob, and let Bob apply the join. Subscribe
+   to that group on both sockets.
+2. Send a message from Alice. Match Alice's `message_sent` to Bob's
+   `message_received` using group and message IDs. Compare the epoch,
+   generation, and synthetic message key in both frames.
+3. Send six more messages from Alice to reach the seven-message limit.
+   Pause Bob's client process before the seventh send if the two epoch
+   updates are too close to see. Alice's seventh message still carries
+   the old epoch and is followed by Alice's `epoch_applied`. Resume Bob
+   and use **Sync** if needed. Bob applies the older messages before his
+   own `epoch_applied` and shows the refreshed counters.
+4. Reconnect an observer and subscribe again. Verify the new stream starts
+   with a snapshot at sequence 1 and the next message starts at generation
+   0 in the new epoch.
 
 ## Five-client Linux demo
 

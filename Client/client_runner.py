@@ -13,6 +13,7 @@ from .chat_live import SyncHints, listen, peer_address
 from .client_backend import ClientBackend
 from .client_frontend import ClientFrontend
 from .identity import IdentityService
+from .protocol_events import ProtocolFeed
 from .protocol_ws import ProtocolWsSettings, listen_protocol
 from .prototype_backend import PrototypeBackend
 from .signup_frontend import SignupFrontend, SignupWorker
@@ -33,9 +34,10 @@ class _Arguments(Namespace):
 def _open_backend(
     server_url: str, websocket_url: str, data_dir: Path,
     demo: bool = False,
+    protocol_feed: ProtocolFeed | None = None,
 ) -> Generator[ClientBackend, None, None]:
     with closing(ClientStateStore(data_dir)) as store, closing(ApiClient(server_url)) as api:
-        yield ClientBackend(store, IdentityService(), api, websocket_url, demo)
+        yield ClientBackend(store, IdentityService(), api, websocket_url, demo, protocol_feed)
 
 
 def _run_real(
@@ -45,10 +47,14 @@ def _run_real(
 ) -> None:
     hints = SyncHints()
     demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
+    feed = ProtocolFeed() if protocol_settings is not None else None
     with listen(hints, bind_host, bind_port, path):
-        worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir, demo), hints, display_name)
+        worker = SignupWorker(
+            lambda: _open_backend(server_url, websocket_url, data_dir, demo, feed),
+            hints, display_name, protocol_feed=feed,
+        )
         try:
-            with listen_protocol(protocol_settings, worker.request_protocol_snapshot):
+            with listen_protocol(protocol_settings, worker.request_protocol_snapshot, feed):
                 _ = SignupFrontend(root, worker, demo=demo)
                 root.mainloop()
         finally:

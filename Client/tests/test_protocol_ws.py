@@ -16,6 +16,7 @@ from websockets.sync.client import ClientConnection, connect
 from websockets.sync.connection import Connection
 
 from Client.client_backend import ClientBackend
+from Client.protocol_events import SnapshotStart
 from Client.protocol_snapshot import ProtocolSnapshot
 from Client.protocol_ws import ProtocolWsSettings, listen_protocol
 from Client.signup_frontend import SignupWorker
@@ -24,7 +25,7 @@ from Client.tests.test_archive_chat import ChatRelay, joined
 
 @pytest.mark.parametrize("env", [{}, {"DEMO_PROTOCOL_WS_ENABLED": "false", "DEMO_PROTOCOL_WS_BIND_PORT": "bad"}])
 def test_protocol_disabled_by_default(env: dict[str, str]) -> None:
-    def unexpected_read(group_id: str) -> Future[ProtocolSnapshot | None]:
+    def unexpected_read(group_id: str) -> Future[SnapshotStart | None]:
         raise AssertionError(group_id)
 
     settings = ProtocolWsSettings.from_env(env)

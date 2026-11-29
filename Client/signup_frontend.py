@@ -25,6 +25,7 @@ from .models.membership import MembershipSyncResult
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
+from .protocol_events import ProtocolFeed, SnapshotStart
 from .protocol_snapshot import ProtocolSnapshot
 
 
@@ -230,16 +231,17 @@ _CHAT_INPUT_ERRORS = {
 @dataclass(frozen=True, slots=True)
 class _SnapshotRequest:
     group_id: str
-    response: Future[ProtocolSnapshot | None]
+    response: Future[SnapshotStart | None]
 
-    def resolve(self, backend: SignupBackend) -> None:
+    def resolve(self, backend: SignupBackend, feed: ProtocolFeed | None) -> None:
         if self.response.set_running_or_notify_cancel():
             try:
                 snapshot = backend.protocol_snapshot(self.group_id)
+                cursor = feed.cursor() if feed is not None else 0
             except Exception as error:
                 self.response.set_exception(error)
             else:
-                self.response.set_result(snapshot)
+                self.response.set_result(SnapshotStart(snapshot, cursor) if snapshot is not None else None)
 
 
 class SignupWorker:
@@ -249,6 +251,8 @@ class SignupWorker:
         self, open_backend: Callable[[], AbstractContextManager[SignupBackend]],
         hints: SyncHints | None = None,
         display_name: str | None = None,
+        *,
+        protocol_feed: ProtocolFeed | None = None,
     ) -> None:
         self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult | ChatResult] = Queue()
         self._requests: Queue[
@@ -256,6 +260,7 @@ class SignupWorker:
             | ChatRequest | _SnapshotRequest | None
         ] = Queue()
         self._hints: SyncHints | None = hints
+        self._protocol_feed: ProtocolFeed | None = protocol_feed
         self._next_reconcile: float = 0.0
         self._known_groups: GroupLists | None = None
         self._stopping: Event = Event()
@@ -286,8 +291,8 @@ class SignupWorker:
     def request_chat(self, request: ChatRequest) -> None:
         self._requests.put(request)
 
-    def request_protocol_snapshot(self, group_id: str) -> Future[ProtocolSnapshot | None]:
-        response: Future[ProtocolSnapshot | None] = Future()
+    def request_protocol_snapshot(self, group_id: str) -> Future[SnapshotStart | None]:
+        response: Future[SnapshotStart | None] = Future()
         self._requests.put(_SnapshotRequest(group_id, response))
         return response
 
@@ -339,7 +344,7 @@ class SignupWorker:
                         if request.action != "history":
                             self._refresh_active_groups(backend)
                     elif isinstance(request, _SnapshotRequest):
-                        request.resolve(backend)
+                        request.resolve(backend, self._protocol_feed)
                     elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:

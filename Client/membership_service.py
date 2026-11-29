@@ -21,15 +21,19 @@ from .models.membership import (
     AppliedMembership, LeafRoster, MembershipArtifact, MembershipDelivery, MembershipPublication,
     MembershipSyncResult, StagedMembership,
 )
+from .protocol_events import ProtocolFeed, epoch_event
+from .protocol_snapshot import build_snapshot
 from .state_store import ClientStateStore
 
 
 class MembershipService:
-    def __init__(self, store: ClientStateStore, api: ApiClient, groups: GroupService, packages: KeyPackageService) -> None:
+    def __init__(self, store: ClientStateStore, api: ApiClient, groups: GroupService, packages: KeyPackageService,
+                 protocol_feed: ProtocolFeed | None = None) -> None:
         self._store: ClientStateStore = store
         self._api: ApiClient = api
         self._groups: GroupService = groups
         self._packages: KeyPackageService = packages
+        self._protocol_feed: ProtocolFeed | None = protocol_feed
         self.before_advance: Callable[[LocalIdentity, str, str], ManagedGroupState] | None = None
 
     def rotate(self, identity: LocalIdentity, token: str, state: ManagedGroupState, roster: LeafRoster) -> None:
@@ -141,7 +145,7 @@ class MembershipService:
 
     def _publish(self, identity: LocalIdentity, token: str, operation: StagedMembership) -> None:
         publication = operation.publication
-        group, _, _ = self.load(identity, publication.group_id)
+        group, previous, previous_roster = self.load(identity, publication.group_id)
         state, roster = decode_state(operation.snapshot)
         if (
             group.summary.founder_id != identity.profile.id or state.own_leaf_index != 0
@@ -153,13 +157,16 @@ class MembershipService:
         self._api.publish_membership(token, publication)
         if self.before_advance is not None:
             _ = self.before_advance(identity, token, publication.group_id)
-        self._store.apply_membership(
+        applied = self._store.apply_membership(
             LocalGroup(group.summary, operation.snapshot, "confirmed"),
             AppliedMembership(publication.epoch, publication.roster), identity.profile.id,
             previous_epoch=publication.epoch - 1, finish_stage=True,
             delivery_id=next((item.delivery_id for item in publication.deliveries
                               if item.recipient_user_id == identity.profile.id), None),
         )
+        if applied:
+            self._observe_epoch(identity, publication.group_id, previous.epoch, publication.epoch,
+                                previous, state, previous_roster, roster)
 
     def sync(self, identity: LocalIdentity, token: str) -> MembershipSyncResult:
         applied = deferred = 0
@@ -201,13 +208,17 @@ class MembershipService:
         current: AppliedMembership | None, directory: dict[str, bytes],
     ) -> None:
         kind = item.artifact.kind
+        previous: ManagedGroupState | None = None
+        previous_roster = current.roster if current is not None else None
+        updated: ManagedGroupState | None = None
         if kind == "welcome":
-            state = self._open_welcome(identity, token, item, directory)
-            snapshot = encode_state(state, item.roster)
+            updated = self._open_welcome(identity, token, item, directory)
+            snapshot = encode_state(updated, item.roster)
         else:
             group, state, roster = self.load(identity, item.group.id)
             if group.summary != item.group or current is None:
                 raise ValueError("Membership update does not match the local group.")
+            previous, previous_roster = state, roster
             if kind == "removed":
                 expected = tuple(None if peer == identity.profile.id else peer for peer in roster)
                 if item.artifact.payload or item.invitation_id is not None or expected != item.roster:
@@ -216,14 +227,30 @@ class MembershipService:
             else:
                 if self.before_advance is not None:
                     state = self.before_advance(identity, token, item.group.id)
-                state = self._apply_commit(item, state, roster, directory)
-                snapshot = encode_state(state, item.roster)
-        self._store.apply_membership(
+                updated = self._apply_commit(item, state, roster, directory)
+                snapshot = encode_state(updated, item.roster)
+        previous_epoch = current.epoch if current is not None else None
+        applied = self._store.apply_membership(
             LocalGroup(item.group, snapshot, "confirmed"),
             AppliedMembership(item.epoch, item.roster, active=kind != "removed"),
-            identity.profile.id, previous_epoch=current.epoch if current is not None else None,
+            identity.profile.id, previous_epoch=previous_epoch,
             delivery_id=item.artifact.delivery_id,
         )
+        if applied:
+            self._observe_epoch(identity, item.group.id, previous_epoch, item.epoch,
+                                previous, updated, previous_roster, item.roster)
+
+    def _observe_epoch(
+        self, identity: LocalIdentity, group_id: str, previous_epoch: int | None, epoch: int,
+        previous: ManagedGroupState | None, state: ManagedGroupState | None,
+        previous_roster: LeafRoster | None, roster: LeafRoster,
+    ) -> None:
+        if self._protocol_feed is not None:
+            before = (build_snapshot(previous, previous_roster, identity.profile)
+                      if previous is not None and previous_roster is not None else None)
+            snapshot = build_snapshot(state, roster, identity.profile) if state is not None else None
+            self._protocol_feed.publish(epoch_event(group_id, previous_epoch, epoch, before, snapshot,
+                                                    previous_roster, roster))
 
     def _open_welcome(
         self, identity: LocalIdentity, token: str, item: MembershipDelivery, directory: dict[str, bytes],
