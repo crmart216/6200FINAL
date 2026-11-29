@@ -54,6 +54,8 @@ x-xauth: &xauth
 services:
   db:
     image: postgres:16
+    ports:
+      - "127.0.0.1:15432:5432"
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the bootstrap password}
       CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:?Set the application password}
