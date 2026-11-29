@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Visual } from "./Visual";
 
 type Capture = { group_id: string; group_name: string; user_id: string; display_name: string;
   applied_epoch: number; last_transcript_index: number };
@@ -7,6 +8,18 @@ type Row = { transcript_index: number; epoch: number | null; relation: string; r
 type Report = { capture: Capture; rows: Row[] };
 
 export function App() {
+  const live = /^\/visual\/?$/.test(window.location.pathname);
+  return <>
+    <nav className={`inspector-nav${live ? " inspector-nav-live" : ""}`} aria-label="Inspector">
+      <strong>6200 Group Chat</strong>
+      <div><a href="/" aria-current={live ? undefined : "page"}>Transcript inspector</a>
+        <a href="/visual" aria-current={live ? "page" : undefined}>Live protocol view</a></div>
+    </nav>
+    {live ? <Visual/> : <TranscriptInspector/>}
+  </>;
+}
+
+function TranscriptInspector() {
   const [json, setJson] = useState("");
   const [report, setReport] = useState<Report | null>(null);
   const [focus, setFocus] = useState<number | null>(null);

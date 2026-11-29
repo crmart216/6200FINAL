@@ -4,5 +4,5 @@
     "moduleResolution": "Bundler", "jsx": "react-jsx", "strict": true,
     "skipLibCheck": true, "noEmit": true
   },
-  "include": ["*.tsx"]
+  "include": ["*.ts", "*.tsx"]
 }

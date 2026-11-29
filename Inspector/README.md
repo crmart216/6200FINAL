@@ -29,6 +29,59 @@ backend and chat API receive the archive key. Clients read the transcript index
 and active epoch with their ordinary membership credentials. Capture also works
 with both inspector containers stopped.
 
+## Live protocol view
+
+Open `http://127.0.0.1:8766/visual` in the Inspector container. The
+navigation links connect it to the transcript inspector at `/`.
+The browser opens two direct WebSocket connections to the demo listeners,
+separate from the chat notification sockets. The default addresses are
+`ws://127.0.0.1:8767/` and `ws://127.0.0.1:8768/`. Use the loopback URL
+for the Inspector page so its browser origin matches the client feed.
+When the clients run in containers, publish each enabled demo listener
+on a distinct host loopback port and use those addresses in the browser.
+
+For a local rehearsal, run these commands from the repository root on
+the same host as the browser, using a fresh demo deployment and the
+project Python environment.
+
+```bash
+SERVER_PUBLIC_SIGNUP_ENABLED=true docker compose up --build --wait inspector
+```
+
+Run Alice and Bob in separate graphical terminals.
+
+```bash
+env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8767 \
+  python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
+  --display-name Alice --websocket-url ws://127.0.0.1:8770/chat --data-dir "$(mktemp -d)"
+```
+
+```bash
+env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8768 \
+  python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
+  --display-name Bob --websocket-url ws://127.0.0.1:8771/chat --data-dir "$(mktemp -d)"
+```
+
+1. Have Alice create a group and add Bob. Let Bob apply the join, then
+   use **Copy group ID** and enter that ID in **Live protocol view**.
+   The feed supports subscription by ID. Click **Connect** and wait for
+   both client rows to show **Live**.
+2. Send a message from Alice. The sender trace appears as the archive
+   receipt is saved. The receiver card shows **Awaiting receipt** until
+   Bob applies the message, and then shows the matching synthetic key.
+3. Send six more messages from Alice. To make the independent epoch
+   changes easy to see, briefly suspend Bob's native process with
+   Ctrl+Z in his terminal before the seventh send. Alice applies the
+   new epoch while Bob still shows the old one. Resume Bob with `fg`
+   and use **Sync** if needed. The seventh message's trace keeps its
+   original epoch while both trees advance. Use **View from** to switch
+   between the two local trees.
+
+The browser requests a fresh snapshot on reconnect or after a stream gap.
+The feed starts at that snapshot and streams new events. Earlier
+messages can be selected from the messages observed during the current
+connection session. The key, nonce, and chain display values are synthetic.
+
 ## Development and verification
 
 The browser application and its Nginx configuration live in `Inspector/frontend/`.
