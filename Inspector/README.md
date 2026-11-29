@@ -31,51 +31,35 @@ with both inspector containers stopped.
 
 ## Live protocol view
 
-Open `http://127.0.0.1:8766/visual` in the Inspector container. The
-navigation links connect it to the transcript inspector at `/`.
-The browser opens two direct WebSocket connections to the demo listeners,
-separate from the chat notification sockets. The default addresses are
-`ws://127.0.0.1:8767/` and `ws://127.0.0.1:8768/`. Use the loopback URL
-for the Inspector page so its browser origin matches the client feed.
-When the clients run in containers, publish each enabled demo listener
-on a distinct host loopback port and use those addresses in the browser.
-
-For a local rehearsal, run these commands from the repository root on
-the same host as the browser, using a fresh demo deployment and the
-project Python environment.
+Start an isolated Compose demo with the live protocol feed enabled. Add these
+exports to the launch commands above. Use `--mode browser` for the launcher
+if you need its containerized desktop.
 
 ```bash
-SERVER_PUBLIC_SIGNUP_ENABLED=true docker compose up --build --wait inspector
+export DEMO_PROTOCOL_WS_ENABLED=true
+export DEMO_PROTOCOL_REGISTRATION_KEY="$(openssl rand -hex 32)"
+python run_demo.py --mode native
 ```
 
-Run Alice and Bob in separate graphical terminals.
+1. Open `http://127.0.0.1:8766/visual`. Alice and Bob appear by name once
+   their read-only listeners are ready.
+2. Have Alice create a group and invite Bob. Once Bob has applied the join,
+   click **Copy group ID** in chat. Paste the ID into **Live protocol view**,
+   choose Alice and Bob, and click **Connect**. Both client rows should show
+   **Live**.
+3. Send a message from Alice. The sender trace appears when the archive
+   receipt is saved. Bob's receiver trace appears after he applies the message.
+4. Run `docker compose restart inspector-backend` in the same Compose project.
+   Both clients should reappear automatically as their registrations renew. Run
+   `docker compose stop bob` and allow up to 25 seconds for Bob to appear
+   offline in the current selection.
 
-```bash
-env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8767 \
-  python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
-  --display-name Alice --websocket-url ws://127.0.0.1:8770/chat --data-dir "$(mktemp -d)"
-```
-
-```bash
-env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8768 \
-  python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
-  --display-name Bob --websocket-url ws://127.0.0.1:8771/chat --data-dir "$(mktemp -d)"
-```
-
-1. Have Alice create a group and add Bob. Let Bob apply the join, then
-   use **Copy group ID** and enter that ID in **Live protocol view**.
-   The feed supports subscription by ID. Click **Connect** and wait for
-   both client rows to show **Live**.
-2. Send a message from Alice. The sender trace appears as the archive
-   receipt is saved. The receiver card shows **Awaiting receipt** until
-   Bob applies the message, and then shows the matching synthetic key.
-3. Send six more messages from Alice. To make the independent epoch
-   changes easy to see, briefly suspend Bob's native process with
-   Ctrl+Z in his terminal before the seventh send. Alice applies the
-   new epoch while Bob still shows the old one. Resume Bob with `fg`
-   and use **Sync** if needed. The seventh message's trace keeps its
-   original epoch while both trees advance. Use **View from** to switch
-   between the two local trees.
+Clients renew every five seconds and the Inspector expires leases after
+20 seconds. The registration credential is shared between the demo clients
+and Inspector backend through Compose. The browser gets only aliases,
+display names, and same-origin WebSocket paths. The Inspector maps each alias
+to its configured Compose listener. Client feed ports stay inside Docker.
+The **Transcript inspector** link opens the original capture workflow at `/`.
 
 The browser requests a fresh snapshot on reconnect or after a stream gap.
 The feed starts at that snapshot and streams new events. Earlier
@@ -91,9 +75,9 @@ server, client, and inspector dependencies installed.
 
 ```bash
 python -m pip install -r requirements.txt -r Client/requirements.txt -r Inspector/backend/requirements.txt
-python -m pytest -q -rs Inspector/backend/tests
-(cd Inspector/frontend && npm ci && npm test && npm run build)
-basedpyright Inspector
+python -m pytest -q -rs Client/tests Inspector/backend/tests
+(cd Inspector/frontend && npm ci && npm test && npx tsc --noEmit && npm run build)
+basedpyright Client Inspector
 docker compose config --quiet
 docker compose build inspector inspector-backend
 ```

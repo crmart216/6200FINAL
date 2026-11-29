@@ -20,10 +20,19 @@ class DemoSocket extends EventTarget {
   }
 }
 
+const directory = ["Alice", "Bob", "Edith"].map(display_name => ({
+  display_name, alias: display_name.toLowerCase(),
+  websocket_path: `/inspector/protocol/feed/${display_name.toLowerCase()}`,
+}));
+const fetchDirectory = vi.fn();
+const response = (clients = directory) => ({ok: true, json: async () => clients});
+
 beforeEach(() => {
   history.replaceState(null, "", "/visual");
   DemoSocket.connections = [];
   vi.stubGlobal("WebSocket", DemoSocket);
+  fetchDirectory.mockReset().mockImplementation(async () => response());
+  vi.stubGlobal("fetch", fetchDirectory);
 });
 
 afterEach(() => {
@@ -53,11 +62,14 @@ function snapshot(client: "alice" | "bob", epoch = 1, id = "study"): Snapshot {
     ]};
 }
 
-function subscribe(group = "study") {
+function subscribe(group = "study", second = "bob") {
   fireEvent.change(screen.getByLabelText("Group ID"), {target: {value: group}});
   fireEvent.click(screen.getByRole("button", {name: /^(Connect|Apply connection)$/}));
   const sockets = DemoSocket.connections.slice(-2);
-  expect(sockets.map(socket => socket.url)).toEqual(["ws://127.0.0.1:8767/", "ws://127.0.0.1:8768/"]);
+  const origin = location.origin.replace(/^http/, "ws");
+  expect(sockets.map(socket => socket.url)).toEqual([
+    origin + "/inspector/protocol/feed/alice", origin + "/inspector/protocol/feed/" + second,
+  ]);
   act(() => sockets.forEach(socket => socket.open()));
   for (const socket of sockets) {
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({version: 1, type: "subscribe", group_id: group}));
@@ -65,8 +77,17 @@ function subscribe(group = "study") {
   return sockets;
 }
 
-function start() {
-  render(<App/>);
+async function chooseClients() {
+  await act(async () => { render(<App/>); });
+  expect(fetchDirectory).toHaveBeenCalledWith("/inspector/protocol/clients", expect.anything());
+  const first = screen.getByLabelText("Client 1");
+  const second = screen.getByLabelText("Client 2");
+  fireEvent.change(first, {target: {value: (within(first).getByRole("option", {name: "Alice"}) as HTMLOptionElement).value}});
+  fireEvent.change(second, {target: {value: (within(second).getByRole("option", {name: "Bob"}) as HTMLOptionElement).value}});
+}
+
+async function start() {
+  await chooseClients();
   const [alice, bob] = subscribe();
   act(() => {
     alice.frame("alice", 1, {type: "snapshot", snapshot: snapshot("alice")});
@@ -95,16 +116,16 @@ function advance(client: "alice" | "bob") {
     snapshot: snapshot(client, 2), changed_public_node_ids: [3], membership_changes: []};
 }
 
-it("opens /visual directly and navigates back to the transcript inspector", () => {
-  render(<App/>);
+it("opens /visual directly and navigates back to the transcript inspector", async () => {
+  await act(async () => { render(<App/>); });
   expect(screen.getByRole("heading", {name: "Live protocol view"})).toBeTruthy();
   expect(screen.getByRole("link", {name: "Transcript inspector"}).getAttribute("href")).toBe("/");
   expect(screen.getByRole("link", {name: "Live protocol view"}).getAttribute("aria-current")).toBe("page");
   expect(screen.queryByLabelText("Demo capture JSON")).toBeNull();
 });
 
-it("shows both snapshots, vacant leaves, public fingerprints and the selected client's tree", () => {
-  const [alice, bob] = start();
+it("shows both snapshots, vacant leaves, public fingerprints and the selected client's tree", async () => {
+  const [alice, bob] = await start();
   expect(clientRow("Alice").getByText("Live")).toBeTruthy();
   expect(clientRow("Bob").getByText("Live")).toBeTruthy();
   expect(screen.getByRole("button", {name: /Vacant, Leaf 2/})).toBeTruthy();
@@ -122,8 +143,8 @@ it("shows both snapshots, vacant leaves, public fingerprints and the selected cl
   expect(screen.getByRole("button", {name: /Root.*Changed public tree node/})).toBeTruthy();
 });
 
-it("correlates messages, highlights the sending leaf and preserves the trace epoch after rotation", () => {
-  const [alice, bob] = start();
+it("correlates messages, highlights the sending leaf and preserves the trace epoch after rotation", async () => {
+  const [alice, bob] = await start();
   act(() => alice.frame("alice", 2, message("message_sent")));
   const sender = within(screen.getByRole("article", {name: "Sender trace"}));
   const receiver = within(screen.getByRole("article", {name: "Receiver trace"}));
@@ -149,9 +170,9 @@ it("correlates messages, highlights the sending leaf and preserves the trace epo
   expect(screen.getByRole("button", {name: /Sending leaf/})).toBeTruthy();
 });
 
-it("requires a fresh snapshot after a gap and ignores superseded sockets after group changes", () => {
+it("requires a fresh snapshot after a gap and ignores superseded sockets after group changes", async () => {
   vi.useFakeTimers();
-  const [alice] = start();
+  const [alice] = await start();
   act(() => alice.frame("alice", 2, {type: "error", code: "event_gap", message: "Event history was lost."}));
   expect(clientRow("Alice").getByText(/Event history was lost/)).toBeTruthy();
   expect(screen.queryByRole("button", {name: /Vacant/})).toBeNull();
@@ -187,4 +208,39 @@ it("requires a fresh snapshot after a gap and ignores superseded sockets after g
   expect(screen.getByText("Next group")).toBeTruthy();
   act(() => vi.advanceTimersByTime(400));
   expect(DemoSocket.connections).toHaveLength(6);
+});
+
+
+it("refreshes the directory, retains an expired selection, and switches to a different client", async () => {
+  vi.useFakeTimers();
+  const [alice, bob] = await start();
+  fetchDirectory.mockResolvedValueOnce(response(directory.filter(client => client.alias !== "bob")));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+  const second = screen.getByLabelText("Client 2") as HTMLSelectElement;
+  expect(second.value).toBe("bob");
+  expect(within(second).getByRole("option", {name: "Bob (offline)"})).toBeTruthy();
+  expect(clientRow("Bob").getByText(/Offline in directory/)).toBeTruthy();
+  expect(DemoSocket.connections).toHaveLength(2);
+
+  fireEvent.change(second, {target: {value: "edith"}});
+  const [newAlice, edith] = subscribe("study", "edith");
+  expect(alice.close).toHaveBeenCalledOnce();
+  expect(bob.close).toHaveBeenCalledOnce();
+  act(() => {
+    newAlice.frame("new", 1, {type: "snapshot", snapshot: snapshot("alice")});
+    edith.frame("edith", 1, {type: "snapshot", snapshot: {
+      ...snapshot("bob"), client: {id: "edith", display_name: "Edith"},
+    }});
+    bob.frame("bob", 2, message("message_received"));
+  });
+  expect(clientRow("Edith").getByText("Live")).toBeTruthy();
+  expect(screen.queryByText("Message #1 · Epoch 1 · Generation 0")).toBeNull();
+});
+
+it("gives instructions when the directory is empty", async () => {
+  fetchDirectory.mockResolvedValueOnce(response([]));
+  await act(async () => { render(<App/>); });
+  expect(screen.getByRole("status").textContent).toMatch(/Start the Compose demo clients/);
+  expect(DemoSocket.connections).toHaveLength(0);
 });

@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .capture import DemoCapture
 from .contracts import DemoGroup, InspectionResponse
 from .inspection import inspect
+from .protocol_directory import ProtocolDirectory, protocol_routes
 
 
 class Inspector:
@@ -54,7 +55,7 @@ class Inspector:
             raise HTTPException(502, "Invalid transcript from the archive.") from None
 
 
-def create_app(inspector: Inspector) -> FastAPI:
+def create_app(inspector: Inspector, directory: ProtocolDirectory | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "inspector-backend"])
 
@@ -84,6 +85,8 @@ def create_app(inspector: Inspector) -> FastAPI:
             raise HTTPException(422, "Invalid capture. Paste the complete version 1 demo JSON.") from None
         return await run_in_threadpool(inspector.inspect_capture, capture)
 
+    app.include_router(protocol_routes(directory or ProtocolDirectory({})))
+
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=dist, html=True), name="inspector-page")
@@ -91,8 +94,10 @@ def create_app(inspector: Inspector) -> FastAPI:
 
 
 def main() -> None:
+    upstreams = TypeAdapter(dict[str, str]).validate_json(environ.get("INSPECTOR_PROTOCOL_UPSTREAMS", "{}"))
+    directory = ProtocolDirectory(upstreams, environ.get("DEMO_PROTOCOL_REGISTRATION_KEY", ""))
     key = environ.get("SERVER_INSPECTOR_KEY")
     with httpx.Client(base_url=environ.get("INSPECTOR_SERVER_URL", "http://api:8000"),
                       headers={"X-Demo-Key": key or ""}, trust_env=False) as upstream:
-        uvicorn.run(create_app(Inspector(upstream)), host="0.0.0.0", port=8766,
-                    access_log=False, proxy_headers=False)
+        uvicorn.run(create_app(Inspector(upstream), directory), host="0.0.0.0", port=8766,
+                    access_log=False, proxy_headers=False, ws_max_size=1024)

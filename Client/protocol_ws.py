@@ -15,6 +15,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from .protocol_events import ProtocolFeed, SnapshotStart
+from .protocol_registration import ProtocolRegistration, renew_registration
 
 _VERSION = 1
 _LOCAL_ORIGIN = compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?")
@@ -86,6 +87,7 @@ SnapshotReader = Callable[[str], Future[SnapshotStart | None]]
 def listen_protocol(
     settings: ProtocolWsSettings | None, read_snapshot: SnapshotReader,
     feed: ProtocolFeed | None = None,
+    registration: ProtocolRegistration | None = None,
 ) -> Generator[int | None, None, None]:
     if settings is None:
         yield None
@@ -166,7 +168,9 @@ def listen_protocol(
     thread = Thread(target=run, name="protocol-observer")
     thread.start()
     try:
-        yield ready.result()
+        port = ready.result()
+        with renew_registration(registration):
+            yield port
     finally:
         stopped.set_result(None)
         thread.join()

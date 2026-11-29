@@ -1,6 +1,7 @@
 import {useState, type FormEvent} from "react";
-import {endpoint, type Snapshot, type TreeNode} from "./protocol";
-import {peerLabel, useProtocolFeed, type ObservedMessage, type PeerIndex, type Subscription} from "./useProtocolFeed";
+import type {Snapshot, TreeNode} from "./protocol";
+import {feedUrl, useClientDirectory, type DemoClient} from "./useClientDirectory";
+import {useProtocolFeed, type ObservedMessage, type PeerIndex, type Subscription} from "./useProtocolFeed";
 import "./visual.css";
 
 const unavailable = "Unavailable";
@@ -103,12 +104,19 @@ function TraceCard({side, observation}: {side: "Sender" | "Receiver"; observatio
   </article>;
 }
 
-function LiveSession({subscription}: {subscription: Subscription}) {
+type ClientSession = Subscription & {key: number; clients: [DemoClient, DemoClient]};
+
+function LiveSession({subscription, available}: {
+  subscription: ClientSession; available: DemoClient[] | null;
+}) {
   const {peers, messages, events} = useProtocolFeed(subscription);
   const [viewer, setViewer] = useState<PeerIndex>(0);
   const [nodeId, setNodeId] = useState<number | null>(null);
   const [messageKey, setMessageKey] = useState("");
   const peer = peers[viewer];
+  const clientName = (index: PeerIndex) => peers[index].identity?.display_name ?? subscription.clients[index].display_name;
+  const isOffline = (index: PeerIndex) => available !== null
+    && !available.some(client => client.alias === subscription.clients[index].alias);
   const snapshot = peer.snapshot;
   const pair = messages.find(message => message.key === messageKey) ?? messages[0];
   const message = pair?.sent?.frame ?? pair?.received?.frame;
@@ -133,8 +141,8 @@ function LiveSession({subscription}: {subscription: Subscription}) {
             setViewer(event.target.value === "1" ? 1 : 0);
             setNodeId(null);
           }}>
-            <option value={0}>{peers[0].identity?.display_name ?? peerLabel(0)}</option>
-            <option value={1}>{peers[1].identity?.display_name ?? peerLabel(1)}</option>
+            <option value={0}>{clientName(0)}</option>
+            <option value={1}>{clientName(1)}</option>
           </select></label>
         </div>
         {snapshot ? <>
@@ -146,8 +154,9 @@ function LiveSession({subscription}: {subscription: Subscription}) {
         <table className="visual-progress"><caption>Client progress</caption>
           <thead><tr><th>Client</th><th>Applied epoch</th><th>Connection and snapshot</th></tr></thead>
           <tbody>{peers.map((item, index) => <tr key={index}>
-            <th scope="row">{item.identity?.display_name ?? peerLabel(index as PeerIndex)}</th>
-            <td>{item.epoch ?? "—"}</td><td><span className={item.status === "Live" ? "visual-live" : ""} role="status">{item.status}</span></td>
+            <th scope="row">{clientName(index as PeerIndex)}</th>
+            <td>{item.epoch ?? "—"}</td><td><span className={item.status === "Live" ? "visual-live" : ""} role="status">{item.status}</span>
+              {isOffline(index as PeerIndex) && <span role="status"> · Offline in directory</span>}</td>
           </tr>)}</tbody>
         </table>
       </section>
@@ -189,28 +198,48 @@ function LiveSession({subscription}: {subscription: Subscription}) {
   </>;
 }
 
+function ClientSelector({label, clients, selected, other, onChange}: {
+  label: string; clients: DemoClient[]; selected: DemoClient | null; other: DemoClient | null;
+  onChange: (client: DemoClient | null) => void;
+}) {
+  const offline = selected && !clients.some(client => client.alias === selected.alias);
+  return <label>{label} <select value={selected?.alias ?? ""}
+    onChange={event => onChange(clients.find(client => client.alias === event.target.value) ?? null)}>
+    <option value="">Choose a client</option>
+    {offline && <option value={selected.alias}>{selected.display_name} (offline)</option>}
+    {clients.map(client => <option key={client.alias} value={client.alias} disabled={client.alias === other?.alias}>
+      {client.display_name}
+    </option>)}
+  </select></label>;
+}
+
 export function Visual() {
   const [group, setGroup] = useState("");
-  const [first, setFirst] = useState("ws://127.0.0.1:8767/");
-  const [second, setSecond] = useState("ws://127.0.0.1:8768/");
-  const [session, setSession] = useState<(Subscription & {key: number}) | null>(null);
+  const [first, setFirst] = useState<DemoClient | null>(null);
+  const [second, setSecond] = useState<DemoClient | null>(null);
+  const [session, setSession] = useState<ClientSession | null>(null);
   const [error, setError] = useState("");
+  const {clients, failed} = useClientDirectory();
+  const choices = clients ?? [];
 
   function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const groupId = group.trim();
-    const urls = [endpoint(first), endpoint(second)] as const;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(groupId)) {
       setError("Enter the group ID shown by Copy group ID in a chat client.");
       return;
     }
-    if (!urls[0] || !urls[1] || urls[0] === urls[1]) {
-      setError("Enter two distinct ws:// or wss:// client addresses.");
+    const firstClient = choices.find(client => client.alias === first?.alias);
+    const secondClient = choices.find(client => client.alias === second?.alias);
+    if (!firstClient || !secondClient || firstClient.alias === secondClient.alias) {
+      setError("Choose two different online clients.");
       return;
     }
-    const addresses: Subscription["urls"] = [urls[0], urls[1]];
     setError("");
-    setSession(previous => ({key: (previous?.key ?? 0) + 1, group: groupId, urls: addresses}));
+    setSession(previous => ({
+      key: (previous?.key ?? 0) + 1, group: groupId,
+      urls: [feedUrl(firstClient), feedUrl(secondClient)], clients: [firstClient, secondClient],
+    }));
   }
 
   return <div className="visual-page">
@@ -221,14 +250,17 @@ export function Visual() {
       </header>
       <form className="visual-controls" onSubmit={connect}>
         <label>Group ID <input value={group} onChange={event => setGroup(event.target.value)} placeholder="Paste a shared group ID" autoComplete="off" spellCheck={false}/></label>
-        <label>Client 1 WebSocket <input value={first} onChange={event => setFirst(event.target.value)} autoComplete="off" spellCheck={false}/></label>
-        <label>Client 2 WebSocket <input value={second} onChange={event => setSecond(event.target.value)} autoComplete="off" spellCheck={false}/></label>
+        <ClientSelector label="Client 1" clients={choices} selected={first} other={second} onChange={setFirst}/>
+        <ClientSelector label="Client 2" clients={choices} selected={second} other={first} onChange={setSecond}/>
         <button type="submit">{session ? "Apply connection" : "Connect"}</button>
       </form>
+      {failed && <p className="visual-error" role="status">Client directory unavailable. Check that the Inspector backend is running. This page will retry automatically.</p>}
+      {!failed && clients === null && <p role="status">Loading demo clients…</p>}
+      {!failed && clients?.length === 0 && <p role="status">No demo clients are registered. Start the Compose demo clients with the protocol feed enabled and a shared registration key. This page will refresh automatically.</p>}
       {error && <p className="visual-error" role="alert">{error}</p>}
-      {session ? <LiveSession key={session.key} subscription={session}/> : <section className="visual-panel visual-empty">
+      {session ? <LiveSession key={session.key} subscription={session} available={clients}/> : <section className="visual-panel visual-empty">
         <h2>Connect two clients</h2>
-        <p>Use <strong>Copy group ID</strong> in chat and enter the two demo WebSocket addresses.</p>
+        <p>Use <strong>Copy group ID</strong> in chat, then choose two clients in that group.</p>
       </section>}
     </main>
   </div>;

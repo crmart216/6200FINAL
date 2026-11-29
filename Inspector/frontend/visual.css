@@ -36,6 +36,7 @@
   min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--field);
   color: var(--text); padding: 8px 10px; font-size: .88rem;
 }
+.visual-controls input, .visual-controls select { display: block; width: 100%; box-sizing: border-box; }
 .visual-page input::placeholder { color: #8a9ab8; }
 .visual-controls button {
   border: 1px solid var(--mint); color: #132729; background: var(--mint); border-radius: 8px;

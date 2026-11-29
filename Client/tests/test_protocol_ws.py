@@ -7,9 +7,12 @@ from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from json import dumps, loads
 from pathlib import Path
+from socket import socket
+from threading import Event, get_ident
 from typing import cast
 from uuid import UUID
 
+import httpx
 import pytest
 from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import ClientConnection, connect
@@ -17,6 +20,7 @@ from websockets.sync.connection import Connection
 
 from Client.client_backend import ClientBackend
 from Client.protocol_events import SnapshotStart
+from Client.protocol_registration import ProtocolRegistration
 from Client.protocol_snapshot import ProtocolSnapshot
 from Client.protocol_ws import ProtocolWsSettings, listen_protocol
 from Client.signup_frontend import SignupWorker
@@ -201,3 +205,73 @@ def test_shutdown_closes_observers_and_releases_port(tmp_path: Path) -> None:
             _ = observer.recv(timeout=2)
     with pytest.raises(OSError):
         _ = _connect(port)
+
+
+def test_registration_starts_after_bind_and_renews_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        endpoint = cast(tuple[str, int], reserve.getsockname())
+    port = endpoint[1]
+    main_thread = get_ident()
+    requests: list[tuple[dict[str, str], str, int, str]] = []
+    renewed = Event()
+
+    def post(_client: httpx.Client, url: str, *, headers: dict[str, str], json: dict[str, str]) -> httpx.Response:
+        assert url == "http://inspector-backend/register"
+        if renewed.is_set():
+            return httpx.Response(204)
+        with _connect(port) as observer:
+            _, frame = _request(observer, _subscribe("study"))
+        requests.append((json, headers["X-Demo-Registration-Key"], get_ident(), cast(str, frame["code"])))
+        if len(requests) == 1:
+            raise httpx.ConnectError("Inspector unavailable")
+        renewed.set()
+        return httpx.Response(204)
+
+    def snapshot(_group_id: str) -> Future[SnapshotStart | None]:
+        result: Future[SnapshotStart | None] = Future()
+        result.set_result(None)
+        return result
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    registration = ProtocolRegistration("http://inspector-backend/register", "alice", "Alice", "fixture-key", 0.01)
+    with listen_protocol(None, snapshot, registration=registration) as disabled:
+        assert disabled is None
+    assert not requests
+    with listen_protocol(ProtocolWsSettings(port=port), snapshot, registration=registration):
+        assert renewed.wait(3)
+    assert len(requests) >= 2
+    for payload, key, thread, code in requests[:2]:
+        assert payload == {"alias": "alice", "display_name": "Alice"}
+        assert key == "fixture-key"
+        assert code == "unknown_group"
+        assert thread != main_thread
+
+
+def test_chat_send_and_receive_while_inspector_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    relay = ChatRelay(tmp_path)
+    group_id = joined(relay, "bob")
+    started = Event()
+    release = Event()
+    def post(_client: httpx.Client, url: str, **_kwargs: object) -> httpx.Response:
+        assert url == "http://inspector-backend/register"
+        started.set()
+        _ = release.wait(3)
+        raise httpx.ConnectError("Inspector unavailable")
+
+    def snapshot(group_id: str) -> Future[SnapshotStart | None]:
+        raise AssertionError(group_id)
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    registration = ProtocolRegistration("http://inspector-backend/register", "alice", "Alice", "fixture-key")
+    try:
+        with listen_protocol(ProtocolWsSettings(port=0), snapshot, registration=registration):
+            assert started.wait(2)
+            with relay.open("alice") as (alice, _):
+                _ = alice.send_chat(group_id, "Chat continues during the outage")
+            with relay.open("bob") as (bob, _):
+                assert bob.sync_chat(group_id).received == 1
+                assert [message.body for message in bob.chat_history(group_id)] == ["Chat continues during the outage"]
+            assert not release.is_set()
+    finally:
+        release.set()

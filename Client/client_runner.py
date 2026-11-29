@@ -14,6 +14,7 @@ from .client_backend import ClientBackend
 from .client_frontend import ClientFrontend
 from .identity import IdentityService
 from .protocol_events import ProtocolFeed
+from .protocol_registration import ProtocolRegistration
 from .protocol_ws import ProtocolWsSettings, listen_protocol
 from .prototype_backend import PrototypeBackend
 from .signup_frontend import SignupFrontend, SignupWorker
@@ -48,13 +49,14 @@ def _run_real(
     hints = SyncHints()
     demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
     feed = ProtocolFeed() if protocol_settings is not None else None
+    registration = ProtocolRegistration.from_env(environ, display_name) if feed is not None else None
     with listen(hints, bind_host, bind_port, path):
         worker = SignupWorker(
             lambda: _open_backend(server_url, websocket_url, data_dir, demo, feed),
             hints, display_name, protocol_feed=feed,
         )
         try:
-            with listen_protocol(protocol_settings, worker.request_protocol_snapshot, feed):
+            with listen_protocol(protocol_settings, worker.request_protocol_snapshot, feed, registration):
                 _ = SignupFrontend(root, worker, demo=demo)
                 root.mainloop()
         finally:

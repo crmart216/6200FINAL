@@ -12,6 +12,11 @@ x-server: &server
 
 x-client-env: &client-env
   DEMO_CAPTURE_ENABLED: ${DEMO_CAPTURE_ENABLED:-false}
+  DEMO_PROTOCOL_WS_ENABLED: ${DEMO_PROTOCOL_WS_ENABLED:-false}
+  DEMO_PROTOCOL_WS_BIND_HOST: 0.0.0.0
+  DEMO_PROTOCOL_WS_BIND_PORT: "8767"
+  DEMO_PROTOCOL_REGISTRATION_URL: http://inspector-backend:8766/internal/protocol/register
+  DEMO_PROTOCOL_REGISTRATION_KEY: ${DEMO_PROTOCOL_REGISTRATION_KEY:-}
   DISPLAY: ${DISPLAY:-}
   XAUTHORITY: /run/demo.Xauthority
 
@@ -97,6 +102,7 @@ services:
     environment:
       <<: *client-env
       CLIENT_DISPLAY_NAME: Alice
+      DEMO_PROTOCOL_CLIENT_ALIAS: alice
       CLIENT_PEER_HOST: alice
     volumes:
       - *x11
@@ -108,6 +114,7 @@ services:
     environment:
       <<: *client-env
       CLIENT_DISPLAY_NAME: Bob
+      DEMO_PROTOCOL_CLIENT_ALIAS: bob
       CLIENT_PEER_HOST: bob
     volumes:
       - *x11
@@ -121,6 +128,9 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector-backend:local
     environment:
       INSPECTOR_SERVER_URL: http://api:8000
+      DEMO_PROTOCOL_REGISTRATION_KEY: ${DEMO_PROTOCOL_REGISTRATION_KEY:-}
+      INSPECTOR_PROTOCOL_UPSTREAMS: >-
+        {"alice":"ws://alice:8767/","bob":"ws://bob:8767/","edith":"ws://edith:8767/","fred":"ws://fred:8767/","greg":"ws://greg:8767/"}
       SERVER_INSPECTOR_KEY: ${SERVER_INSPECTOR_KEY:-}
     depends_on:
       api:
@@ -152,6 +162,7 @@ services:
     environment:
       <<: *client-env
       CLIENT_DISPLAY_NAME: Edith
+      DEMO_PROTOCOL_CLIENT_ALIAS: edith
       CLIENT_PEER_HOST: edith
     volumes:
       - *x11
@@ -163,6 +174,7 @@ services:
     environment:
       <<: *client-env
       CLIENT_DISPLAY_NAME: Fred
+      DEMO_PROTOCOL_CLIENT_ALIAS: fred
       CLIENT_PEER_HOST: fred
     volumes:
       - *x11
@@ -174,6 +186,7 @@ services:
     environment:
       <<: *client-env
       CLIENT_DISPLAY_NAME: Greg
+      DEMO_PROTOCOL_CLIENT_ALIAS: greg
       CLIENT_PEER_HOST: greg
     volumes:
       - *x11

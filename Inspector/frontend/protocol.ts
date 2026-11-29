@@ -63,13 +63,3 @@ export function parseFrame(data: unknown): Frame | null {
       return null;
   }
 }
-
-export function endpoint(value: string): string | null {
-  try {
-    const url = new URL(value.trim());
-    return (url.protocol === "ws:" || url.protocol === "wss:") && url.hostname
-      && !url.username && !url.password && !url.hash ? url.href : null;
-  } catch {
-    return null;
-  }
-}
