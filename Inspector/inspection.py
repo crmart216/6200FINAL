@@ -50,6 +50,12 @@ def inspect(capture: Capture, archive: list, index: int | None) -> InspectionRes
                                         envelope.ciphertext)
             pending.append((number, packet))
 
+    if index is not None:
+        target = rows.get(index)
+        replay_epoch = meta.epoch if target and target.epoch == meta.epoch else None
+        pending = [(number, packet) for number, packet in pending
+                   if number == index or packet.epoch == replay_epoch]
+
     # Archive order may differ from sender generation order. Retry only gaps
     # when another verified envelope advanced a chain in the previous pass.
     while pending:

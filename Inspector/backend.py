@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from os import environ
+from pathlib import Path
 from socket import socket
 from threading import Thread
 from urllib.parse import quote
@@ -10,11 +11,12 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .contracts import DemoGroup
-from .contracts import InspectionResponse
+from Security.models.group_models.managed_group_state import ManagedGroupState
+from .contracts import DemoGroup, InspectionResponse
 from .inspection import Attempt, inspect
 from .registry import CaptureMismatch, InvalidCapture, Registry
 
@@ -40,7 +42,7 @@ class Inspector:
         except ValueError:
             raise HTTPException(502, "Invalid group list from the archive.") from None
 
-    def capture(self, state, member: str) -> tuple[str, str]:
+    def capture(self, state: ManagedGroupState, member: str) -> tuple[str, str]:
         group = next((g for g in self.groups() if g.group_id == state.group_id), None)
         if group is None:
             raise ValueError("Group missing from the demo archive.")
@@ -88,6 +90,9 @@ def create_app(inspector: Inspector) -> FastAPI:
         except ValueError:
             raise HTTPException(502, "Invalid transcript indexes from the archive.") from None
 
+    dist = Path(__file__).parent / "web" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="inspector-page")
     return app
 
 

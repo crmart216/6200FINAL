@@ -660,11 +660,11 @@ class SignupController:
         draft = "" if result.saved_draft and chat.draft == result.request.body else chat.draft
         background = result.request.action == "live"
         status = result.status
-        if background and (chat.busy or (chat.pending is not None and status == "Up to date.")):
+        if background and (chat.busy or ((chat.pending is not None or chat.capture_token) and status == "Up to date.")):
             status = chat.status
         self._conversations[group_id] = Conversation(
             history, status, draft, chat.busy if background else False, frozenset(closed_ids),
-            result.capture_token or chat.capture_token,
+            result.capture_token if result.request.action == "capture" else chat.capture_token,
         )
         if group_id == self._state.selected_group_id:
             self._show(self._state)
