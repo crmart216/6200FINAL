@@ -164,6 +164,9 @@ class FakeBackend:
         _ = group_id
         return ()
 
+    def capture_chat(self, group_id: str) -> tuple[str, str]:
+        return "{}", f"Copied {group_id}."
+
     def chat_epoch(self, group_id: str) -> int:
         raise AssertionError(group_id)
 

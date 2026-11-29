@@ -401,7 +401,7 @@ class SignupWorker:
         gid, action = request.group_id, request.action
         saved_draft = False
         closed_id = None
-        token = ""
+        capture_json = ""
         status = ""
         before: tuple[ChatEntry, ...] | None = None
         try:
@@ -409,7 +409,7 @@ class SignupWorker:
             if action in ("sync", "live"):
                 status = self._sync_chat(backend, gid)
             elif action == "capture":
-                token, status = backend.capture_chat(gid)
+                capture_json, status = backend.capture_chat(gid)
             elif action != "history":
                 if action == "send":
                     _ = backend.send_chat(gid, request.body)
@@ -453,7 +453,7 @@ class SignupWorker:
                 saved_draft = True
                 if status.startswith("Epoch closed."):
                     closed_id = added.id
-        return ChatResult(request, history, status, saved_draft, closed_id, token)
+        return ChatResult(request, history, status, saved_draft, closed_id, capture_json)
 
     @staticmethod
     def _invitations(
@@ -582,8 +582,10 @@ class SignupState:
 class SignupController:
     """Coordinate submission and results on the UI thread."""
 
-    def __init__(self, worker: SignupWorker, render: Callable[[SignupState], None]) -> None:
+    def __init__(self, worker: SignupWorker, render: Callable[[SignupState], None],
+                 copy_capture: Callable[[str], None] | None = None) -> None:
         self._worker: SignupWorker = worker
+        self._copy_capture: Callable[[str], None] | None = copy_capture
         self._render: Callable[[SignupState], None] = render
         self._state: SignupState = SignupState(status="Checking local account…")
         self._closed: bool = False
@@ -652,6 +654,8 @@ class SignupController:
         if not any(group.id == group_id for group in self._state.groups.confirmed):
             return
         chat = self._conversations.get(group_id, Conversation())
+        if result.capture_json and self._copy_capture:
+            self._copy_capture(result.capture_json)
         history = chat.history if result.history is None else result.history
         closed_ids = set(chat.closed_ids)
         if result.closed_id is not None:
@@ -660,11 +664,10 @@ class SignupController:
         draft = "" if result.saved_draft and chat.draft == result.request.body else chat.draft
         background = result.request.action == "live"
         status = result.status
-        if background and (chat.busy or ((chat.pending is not None or chat.capture_token) and status == "Up to date.")):
+        if background and (chat.busy or ((chat.pending is not None) and status == "Up to date.")):
             status = chat.status
         self._conversations[group_id] = Conversation(
             history, status, draft, chat.busy if background else False, frozenset(closed_ids),
-            result.capture_token if result.request.action == "capture" else chat.capture_token,
         )
         if group_id == self._state.selected_group_id:
             self._show(self._state)
@@ -984,14 +987,11 @@ class SignupFrontend:
         actions = ttk.Frame(self._chat_tab)
         actions.pack(fill="x", pady=4)
         self._chat_buttons: dict[ChatAction, ttk.Button] = {}
-        labels: tuple[tuple[ChatAction, str], ...] = (
+        labels: list[tuple[ChatAction, str]] = [
             ("send", "Send"), ("sync", "Sync"), ("retry", "Retry"), ("recover", "Recover"),
-        )
-        self._capture_value = tk.StringVar(master=root)
+        ]
         if demo:
-            labels += (("capture", "Capture current decryption state"),)
-            ttk.Entry(self._chat_tab, textvariable=self._capture_value, state="readonly").pack(fill="x")
-            ttk.Button(self._chat_tab, text="Copy capture token", command=self._copy_capture).pack(anchor="w")
+            labels.append(("capture", "Copy demo capture"))
         for action, label in labels:
             button = ttk.Button(actions, text=label, command=self._chat_command(action))
             button.pack(side="left", padx=(0, 5))
@@ -1000,7 +1000,7 @@ class SignupFrontend:
         ttk.Label(self._chat_tab, textvariable=self._chat_status, wraplength=480).pack(anchor="w")
         _ = self._chat_entry.bind("<Return>", lambda _event: self._controller.request_chat("send"))
 
-        self._controller: SignupController = SignupController(worker, self._render)
+        self._controller: SignupController = SignupController(worker, self._render, self._copy_capture)
         _ = self._draft.trace_add("write", self._draft_changed)
         _ = self._tabs.bind("<<NotebookTabChanged>>", lambda _event: self._load_visible_chat())
         self._poll_id: str = root.after(50, self._poll)
@@ -1178,10 +1178,9 @@ class SignupFrontend:
             self._controller.select_group(self._chat_group_ids[index])
             self._controller.request_chat("history")
 
-    def _copy_capture(self) -> None:
-        if token := self._capture_value.get():
-            self._root.clipboard_clear()
-            self._root.clipboard_append(token)
+    def _copy_capture(self, value: str) -> None:
+        self._root.clipboard_clear()
+        self._root.clipboard_append(value)
 
     def _render_chat(self, state: SignupState) -> None:
         groups = state.groups.confirmed
@@ -1208,15 +1207,14 @@ class SignupFrontend:
         pending_row = chat.pending
         closed = pending_row is not None and pending_row.id in chat.closed_ids
         _ = self._chat_entry.configure(state="normal" if ready and pending_row is None else "disabled")
-        enabled_actions: tuple[tuple[ChatAction, bool], ...] = (
+        enabled_actions: list[tuple[ChatAction, bool]] = [
             ("send", ready and pending_row is None),
             ("sync", ready),
             ("retry", ready and pending_row is not None and not closed),
             ("recover", ready and closed),
-        )
+        ]
         if "capture" in self._chat_buttons:
-            enabled_actions += (("capture", ready and pending_row is None),)
-            self._capture_value.set(chat.capture_token)
+            enabled_actions.append(("capture", ready and pending_row is None))
         for action, enabled in enabled_actions:
             _ = self._chat_buttons[action].configure(state="normal" if enabled else "disabled")
         self._chat_status.set(chat.status or (

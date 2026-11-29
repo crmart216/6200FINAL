@@ -3,7 +3,8 @@
 import tkinter as tk
 from argparse import ArgumentParser, Namespace
 from collections.abc import Generator, Sequence
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
+from os import environ
 from pathlib import Path
 from typing import Literal
 
@@ -29,26 +30,23 @@ class _Arguments(Namespace):
 
 @contextmanager
 def _open_backend(
-    server_url: str, websocket_url: str, data_dir: Path, capture=None
+    server_url: str, websocket_url: str, data_dir: Path,
+    demo: bool = False,
 ) -> Generator[ClientBackend, None, None]:
     with closing(ClientStateStore(data_dir)) as store, closing(ApiClient(server_url)) as api:
-        yield ClientBackend(store, IdentityService(), api, websocket_url, capture)
+        yield ClientBackend(store, IdentityService(), api, websocket_url, demo)
 
 
 def _run_real(
     root: tk.Tk, server_url: str, websocket_url: str, data_dir: Path,
-    bind_host: str, bind_port: int, path: str, display_name: str | None, demo: bool = False,
+    bind_host: str, bind_port: int, path: str, display_name: str | None,
 ) -> None:
     hints = SyncHints()
-    inspector_context = nullcontext(None)
-    if demo:
-        from Inspector.backend import serve
-        inspector_context = serve(server_url)
-    with listen(hints, bind_host, bind_port, path), inspector_context as inspector:
-        capture = inspector.capture if inspector else None
-        worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir, capture), hints, display_name)
+    demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
+    with listen(hints, bind_host, bind_port, path):
+        worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir, demo), hints, display_name)
         try:
-            _ = SignupFrontend(root, worker, demo)
+            _ = SignupFrontend(root, worker, demo=demo)
             root.mainloop()
         finally:
             worker.close()
@@ -64,7 +62,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     _ = parser.add_argument("--data-dir", type=Path, help="Directory for this client's SQLite database")
     _ = parser.add_argument("--websocket-bind-host", default="127.0.0.1", help="Listener bind host")
     _ = parser.add_argument("--websocket-bind-port", type=int, help="Listener port, defaults to the advertised port")
-    parser.add_argument("--inspector-demo", action="store_true", help="Host the local transcript inspector")
     args = parser.parse_args(argv, namespace=_Arguments())
     if args.mode == "prototype":
         root = tk.Tk()
@@ -82,7 +79,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not 1 <= bind_port <= 65535:
         parser.error("--websocket-bind-port must be between 1 and 65535")
     _run_real(tk.Tk(), args.server_url, args.websocket_url, args.data_dir,
-              args.websocket_bind_host, bind_port, path, args.display_name, args.inspector_demo)
+              args.websocket_bind_host, bind_port, path, args.display_name)
 
 
 if __name__ == "__main__":

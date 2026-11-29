@@ -73,7 +73,7 @@ class Relay:
         self.replay: bool = False
 
     @contextmanager
-    def open(self, user_id: str) -> Generator[tuple[ClientBackend, ClientStateStore], None, None]:
+    def open(self, user_id: str, demo_capture: bool = False) -> Generator[tuple[ClientBackend, ClientStateStore], None, None]:
         identity_service = IdentityService()
         store = ClientStateStore(self.directory / user_id)
         api = ApiClient("http://example.test", transport=httpx.MockTransport(self.handle))
@@ -83,7 +83,7 @@ class Relay:
                 store.save_pending_identity(identity)
                 store.save_registered_identity(user_id, user_id)
                 self.identities[user_id] = identity
-            yield ClientBackend(store, identity_service, api, "ws://example.test"), store
+            yield ClientBackend(store, identity_service, api, "ws://example.test", demo_capture), store
         finally:
             api.close()
             store.close()

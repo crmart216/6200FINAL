@@ -8,7 +8,7 @@ from typing import Annotated, ClassVar, Literal
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
-from .contracts import Relation
+Relation = Literal["Before T", "After T"]
 
 
 def validate_key(value: str) -> str:

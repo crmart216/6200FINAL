@@ -18,6 +18,7 @@ COPY Client/requirements.txt /tmp/client-requirements.txt
 RUN python -m pip install --no-cache-dir -r /tmp/client-requirements.txt \
     && python -c "import tkinter"
 COPY Client/ Client/
+COPY Inspector/capture.py Inspector/capture.py
 COPY Security/ Security/
 
 USER ${CLIENT_UID}:${CLIENT_GID}
