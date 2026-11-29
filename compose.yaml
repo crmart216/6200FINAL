@@ -117,7 +117,7 @@ services:
   inspector-backend:
     build:
       context: .
-      dockerfile: Inspector/backend.Dockerfile
+      dockerfile: Inspector/backend/Dockerfile
     image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector-backend:local
     environment:
       INSPECTOR_SERVER_URL: http://api:8000
@@ -133,8 +133,8 @@ services:
 
   inspector:
     build:
-      context: .
-      dockerfile: Inspector/Dockerfile
+      context: ./Inspector/frontend
+      dockerfile: Dockerfile
     image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector:local
     ports:
       - "127.0.0.1:8766:8767"

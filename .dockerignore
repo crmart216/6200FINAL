@@ -31,16 +31,6 @@ Server/run_tests.py
 Server/verify*.py
 
 !Inspector/
-!Inspector/*.py
-!Inspector/requirements.txt
-!Inspector/backend.Dockerfile
-!Inspector/nginx.conf
-!Inspector/web/
-!Inspector/web/package*.json
-!Inspector/web/*.json
-!Inspector/web/*.html
-!Inspector/web/*.ts
-!Inspector/web/*.tsx
-!Inspector/web/*.css
-Inspector/web/node_modules/
-Inspector/web/dist/
+!Inspector/backend/
+!Inspector/backend/*.py
+!Inspector/backend/requirements.txt

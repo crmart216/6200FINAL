@@ -1,7 +1,7 @@
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager
 from pathlib import Path
-from Inspector.contracts import InspectionResponse
+from Inspector.backend.contracts import InspectionResponse
 """Rehearse against both real FastAPI apps with fresh client stores and a disposable archive."""
 from typing import cast
 import os
@@ -19,7 +19,7 @@ from Client.client_backend import ClientBackend
 from Client.identity import IdentityService
 from Client.signup_frontend import SignupFrontend, SignupWorker
 from Client.state_store import ClientStateStore
-from Inspector.backend import Inspector, create_app
+from Inspector.backend.service import Inspector, create_app
 from Server.tests.test_public_registration import client as client, engine as engine
 
 

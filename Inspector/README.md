@@ -29,6 +29,34 @@ backend and chat API receive the archive key. Clients read the transcript index
 and active epoch with their ordinary membership credentials. Capture also works
 with both inspector containers stopped.
 
+## Development and verification
+
+The browser application and its Nginx configuration live in `Inspector/frontend/`.
+The Python service and capture contract live in `Inspector/backend/`.
+From the repository root, use the project Python environment with the
+server, client, and inspector dependencies installed.
+
+```bash
+python -m pip install -r requirements.txt -r Client/requirements.txt -r Inspector/backend/requirements.txt
+python -m pytest -q -rs Inspector/backend/tests
+(cd Inspector/frontend && npm ci && npm test && npm run build)
+basedpyright Inspector
+docker compose config --quiet
+docker compose build inspector inspector-backend
+```
+
+The backend can also run directly from the repository root with
+`python -m Inspector.backend`. Set `INSPECTOR_SERVER_URL` to the reachable
+chat API origin and supply the deployment's `SERVER_INSPECTOR_KEY` for
+archive reads. The local Python entry point serves the browser build
+from `Inspector/frontend/dist/` when that directory exists.
+
+The automated rotation rehearsal needs a disposable PostgreSQL database
+named `chat_demo_migration_test`. Set `RUN_POSTGRES_TESTS=1` and
+`SERVER_MIGRATION_TEST_URL` to its SQLAlchemy URL before running the backend
+tests. With a graphical display, setting `RUN_INSPECTOR_TK=1` also exercises
+the Tk capture button.
+
 ## Rehearse the rotation
 
 1. Create a new group in Alice’s client. Invite Bob, accept in Bob’s client,

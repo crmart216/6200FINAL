@@ -323,7 +323,7 @@ def test_v5_migration_keeps_pending_envelope_and_sender_state(tmp_path: Path) ->
 
 
 def test_demo_capture_two_clients(tmp_path: Path) -> None:
-    from Inspector.capture import DemoCapture
+    from Inspector.backend.capture import DemoCapture
 
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")

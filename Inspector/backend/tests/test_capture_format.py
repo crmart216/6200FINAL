@@ -1,7 +1,7 @@
 from base64 import b64encode
 from datetime import datetime, timezone
 
-from Inspector.capture import DemoCapture, Metadata, ReceiveLeaf
+from Inspector.backend.capture import DemoCapture, Metadata, ReceiveLeaf
 
 
 def test_round_trip_and_cutoff() -> None:

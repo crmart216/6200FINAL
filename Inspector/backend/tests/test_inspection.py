@@ -7,7 +7,7 @@ from uuid import uuid4
 from base64 import b64encode
 from Client.demo_capture import freeze
 from Client.models.user_profile import UserProfile
-from Inspector.inspection import inspect
+from Inspector.backend.inspection import inspect
 from Security.tests.test_epoch_rotation import Chat, chat as chat, managed, send, rotate
 
 

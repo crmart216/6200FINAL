@@ -84,7 +84,7 @@ def create_app(inspector: Inspector) -> FastAPI:
             raise HTTPException(422, "Invalid capture. Paste the complete version 1 demo JSON.") from None
         return await run_in_threadpool(inspector.inspect_capture, capture)
 
-    dist = Path(__file__).parent / "web" / "dist"
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=dist, html=True), name="inspector-page")
     return app
@@ -96,7 +96,3 @@ def main() -> None:
                       headers={"X-Demo-Key": key or ""}, trust_env=False) as upstream:
         uvicorn.run(create_app(Inspector(upstream)), host="0.0.0.0", port=8766,
                     access_log=False, proxy_headers=False)
-
-
-if __name__ == "__main__":
-    main()

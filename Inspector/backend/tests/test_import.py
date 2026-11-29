@@ -6,8 +6,8 @@ from fastapi.testclient import TestClient
 
 from Client.demo_capture import freeze
 from Client.models.user_profile import UserProfile
-from Inspector.backend import Inspector, create_app
-from Inspector.contracts import DemoEnvelope, InspectionResponse
+from Inspector.backend.service import Inspector, create_app
+from Inspector.backend.contracts import DemoEnvelope, InspectionResponse
 from Security.tests.test_epoch_rotation import Chat, chat as chat, managed, send
 
 
