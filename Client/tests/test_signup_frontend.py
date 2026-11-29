@@ -20,6 +20,7 @@ from Client.models.membership import MembershipSyncResult
 from Client.models.server_invitation import ServerInvitation
 from Client.models.types import InvitationDecision
 from Client.models.user_profile import UserProfile
+from Client.protocol_snapshot import ProtocolSnapshot
 from Client.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
 
 _PROFILE = UserProfile("user-1", "Ryan Martin")
@@ -168,6 +169,9 @@ class FakeBackend:
         return "{}", f"Copied {group_id}."
 
     def chat_epoch(self, group_id: str) -> int:
+        raise AssertionError(group_id)
+
+    def protocol_snapshot(self, group_id: str) -> ProtocolSnapshot | None:
         raise AssertionError(group_id)
 
 

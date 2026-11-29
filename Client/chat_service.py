@@ -43,6 +43,12 @@ class ChatService:
     def applied_state(self, identity: LocalIdentity, group_id: str) -> ManagedGroupState:
         return self._load(identity, group_id)[0]
 
+    def applied_state_and_roster(
+        self, identity: LocalIdentity, group_id: str,
+    ) -> tuple[ManagedGroupState, LeafRoster]:
+        state, roster, _ = self._load(identity, group_id)
+        return state, roster
+
     def send(self, identity: LocalIdentity, token: str, group_id: str, body: str) -> ChatEntry:
         if not body.strip():
             raise ValueError("Enter a message.")

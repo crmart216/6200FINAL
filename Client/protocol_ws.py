@@ -1,0 +1,145 @@
+"""Dedicated WebSocket interface for read-only protocol observation."""
+
+import asyncio
+from collections.abc import Callable, Generator, Mapping
+from concurrent.futures import Future
+from contextlib import contextmanager
+from dataclasses import dataclass
+from json import dumps, loads
+from re import compile, fullmatch
+from threading import Thread
+from typing import cast
+from uuid import uuid4
+
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from .protocol_snapshot import ProtocolSnapshot
+
+_VERSION = 1
+_LOCAL_ORIGIN = compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?")
+
+
+@dataclass(frozen=True, slots=True)
+class ProtocolWsSettings:
+    host: str = "127.0.0.1"
+    port: int = 8767
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "ProtocolWsSettings | None":
+        if env.get("DEMO_PROTOCOL_WS_ENABLED", "false").strip().lower() != "true":
+            return None
+        defaults = cls()
+        host = env.get("DEMO_PROTOCOL_WS_BIND_HOST", defaults.host).strip()
+        raw_port = env.get("DEMO_PROTOCOL_WS_BIND_PORT", str(defaults.port)).strip()
+        if not host:
+            raise ValueError("DEMO_PROTOCOL_WS_BIND_HOST must be nonblank.")
+        if not raw_port.isascii() or not raw_port.isdecimal() or len(raw_port) > 5:
+            raise ValueError("DEMO_PROTOCOL_WS_BIND_PORT must be an integer between 1 and 65535.")
+        port = int(raw_port)
+        if not 1 <= port <= 65535:
+            raise ValueError("DEMO_PROTOCOL_WS_BIND_PORT must be an integer between 1 and 65535.")
+        return cls(host, port)
+
+
+class _RequestError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code: str = code
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON fields.")
+    return fields
+
+
+def _subscription(frame: str | bytes) -> str:
+    try:
+        request = cast(object, loads(frame, object_pairs_hook=_unique_fields)) if isinstance(frame, str) else None
+    except (ValueError, RecursionError):
+        request = None
+    if not isinstance(request, dict):
+        raise _RequestError("invalid_request", "Expected a JSON object in a text frame.")
+    fields = cast(dict[str, object], request)
+    version = fields.get("version")
+    operation = fields.get("type")
+    if type(version) is not int or not isinstance(operation, str):
+        raise _RequestError("invalid_request", "Expected an integer version and a string type.")
+    if version != _VERSION:
+        raise _RequestError("unsupported_version", "Supported protocol version is 1.")
+    if operation != "subscribe":
+        raise _RequestError("unsupported_request", "Supported request type is subscribe.")
+    group_id = fields.get("group_id")
+    if set(fields) != {"version", "type", "group_id"} or not isinstance(group_id, str) or not fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", group_id,
+    ):
+        raise _RequestError("invalid_request", "Expected only version, type, and a valid group_id.")
+    return group_id
+
+
+SnapshotReader = Callable[[str], Future[ProtocolSnapshot | None]]
+
+
+@contextmanager
+def listen_protocol(
+    settings: ProtocolWsSettings | None, read_snapshot: SnapshotReader,
+) -> Generator[int | None, None, None]:
+    if settings is None:
+        yield None
+        return
+
+    async def respond(frame: str | bytes) -> dict[str, object]:
+        try:
+            group_id = _subscription(frame)
+            try:
+                snapshot = await asyncio.wait_for(asyncio.wrap_future(read_snapshot(group_id)), timeout=3)
+            except Exception:
+                raise _RequestError("snapshot_unavailable", "Could not read the local snapshot. Try again.") from None
+            if snapshot is None:
+                raise _RequestError("unknown_group", "No applied local state is available for that group.")
+        except _RequestError as error:
+            return {"type": "error", "code": error.code, "message": str(error)}
+        return {"type": "snapshot", "snapshot": snapshot}
+
+    async def observe(socket: ServerConnection) -> None:
+        stream_id = str(uuid4())
+        sequence = 0
+        try:
+            async for frame in socket:
+                payload = await respond(frame)
+                sequence += 1
+                await socket.send(dumps({
+                    "version": _VERSION, "stream_id": stream_id, "sequence": sequence, **payload,
+                }))
+        except ConnectionClosed:
+            pass
+
+    ready: Future[int] = Future()
+    stopped: Future[None] = Future()
+
+    async def run_server() -> None:
+        async with serve(
+            observe, settings.host, settings.port, max_size=1024, max_queue=4,
+            origins=[None, _LOCAL_ORIGIN], open_timeout=1, close_timeout=1, compression=None,
+        ) as server:
+            endpoint = cast(tuple[str, int] | tuple[str, int, int, int], server.sockets[0].getsockname())
+            ready.set_result(endpoint[1])
+            await asyncio.shield(asyncio.wrap_future(stopped))
+
+    def run() -> None:
+        try:
+            asyncio.run(run_server())
+        except Exception as error:
+            if ready.done():
+                raise
+            ready.set_exception(error)
+
+    thread = Thread(target=run, name="protocol-observer")
+    thread.start()
+    try:
+        yield ready.result()
+    finally:
+        stopped.set_result(None)
+        thread.join()

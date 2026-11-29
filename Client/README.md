@@ -61,6 +61,84 @@ The authenticated HTTP archive and membership inbox determine which
 messages are retrieved. Startup and periodic reconciliation cover missed
 hints and reconnects. **Sync** can also be requested manually.
 
+## Protocol visualizer WebSocket
+
+Real-mode clients can serve read-only snapshots on a dedicated WebSocket
+at `ws://<bind-host>:<bind-port>/`. Set these variables in the client
+process environment.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DEMO_PROTOCOL_WS_ENABLED` | `false` | Set to `true` to start the listener with the real client. Case and surrounding whitespace are ignored. |
+| `DEMO_PROTOCOL_WS_BIND_HOST` | `127.0.0.1` | Listener bind host. Use loopback for local observation. |
+| `DEMO_PROTOCOL_WS_BIND_PORT` | `8767` | Listener bind port, from 1 through 65535. Give each client a distinct port on the same host. |
+
+The socket accepts native observers and browser origins served from
+`localhost`, `127.0.0.1`, or `[::1]` over HTTP or HTTPS. It has no
+authentication or TLS, so a non-loopback bind makes the snapshot metadata
+available to reachable network clients. Closing the client also closes
+the listener and its observer connections.
+
+For example, run Alice from the project root.
+
+```sh
+env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_HOST=127.0.0.1 DEMO_PROTOCOL_WS_BIND_PORT=8767 \
+  python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
+  --websocket-url ws://127.0.0.1:8765/chat --data-dir ./client-data/step4c-alice
+```
+
+To observe Bob at the same time, use his existing launch arguments above
+and set `DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8768`.
+
+### Version 1 frames
+
+Send a UTF-8 JSON text message containing exactly these fields. Use the
+group ID shown by **Copy group ID** in the client.
+
+```json
+{"version":1,"type":"subscribe","group_id":"GROUP_ID"}
+```
+
+The listener serves confirmed groups with active, locally applied state.
+Each subscription reads the current local state on the client worker and
+returns one snapshot. Send another subscription on the same connection or
+after reconnecting to refresh. Version 1 sends replies only in response to
+requests.
+
+Every reply includes `version` (integer `1`), `type` (`snapshot` or
+`error`), `stream_id` (a UUID unique to the connection), and `sequence`
+(an integer starting at 1 and incrementing for every reply, including
+errors). A new connection gets a new stream ID and sequence. Resubscribing
+on an open connection continues its sequence.
+
+A `snapshot` reply adds the following fields under `snapshot`.
+
+| Field | Meaning |
+| --- | --- |
+| `client`, `group` | Objects with string `id` and `display_name` fields. |
+| `epoch` | Locally applied epoch. |
+| `root_id` | Root node ID, or `null` for an empty tree. |
+| `nodes` | Tree nodes sorted by numeric node ID, with vacant leaf positions preserved. |
+
+Each node contains exactly these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Ratchet tree node index, stable for that position within the group. |
+| `parent_id`, `left_id`, `right_id` | Related node IDs, or `null` where the link is absent. |
+| `leaf_index` | Zero-based leaf position, or `null` for an internal node. |
+| `occupied` | `true` for an occupied leaf, `false` for a vacant leaf, or `null` for an internal node. |
+| `member_id` | Roster user ID at an occupied leaf, or `null`. |
+| `public_key_fingerprint` | Lowercase SHA-256 hex digest of the public tree key bytes, or `null` for a blank key. |
+| `has_private_key` | Boolean recording whether this client holds private tree material at this node. |
+| `next_generation` | Local sender ratchet's next generation for an occupied leaf. It is `0` for an unused ratchet with an initialized epoch, or `null` when unavailable or inapplicable. |
+
+An `error` reply adds `code` and `message` strings. Codes are
+`invalid_request` for malformed or invalid input, `unsupported_version`,
+`unsupported_request`, `unknown_group` for an unavailable local group,
+and `snapshot_unavailable` when a local read fails or times out.
+Messages over 1 KiB are closed by the WebSocket transport with code 1009.
+
 ## Five-client Linux demo
 
 From the project root, keep the existing `.env` database credentials.

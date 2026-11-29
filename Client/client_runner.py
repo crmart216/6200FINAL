@@ -13,6 +13,7 @@ from .chat_live import SyncHints, listen, peer_address
 from .client_backend import ClientBackend
 from .client_frontend import ClientFrontend
 from .identity import IdentityService
+from .protocol_ws import ProtocolWsSettings, listen_protocol
 from .prototype_backend import PrototypeBackend
 from .signup_frontend import SignupFrontend, SignupWorker
 from .state_store import ClientStateStore
@@ -40,14 +41,16 @@ def _open_backend(
 def _run_real(
     root: tk.Tk, server_url: str, websocket_url: str, data_dir: Path,
     bind_host: str, bind_port: int, path: str, display_name: str | None,
+    protocol_settings: ProtocolWsSettings | None,
 ) -> None:
     hints = SyncHints()
     demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
     with listen(hints, bind_host, bind_port, path):
         worker = SignupWorker(lambda: _open_backend(server_url, websocket_url, data_dir, demo), hints, display_name)
         try:
-            _ = SignupFrontend(root, worker, demo=demo)
-            root.mainloop()
+            with listen_protocol(protocol_settings, worker.request_protocol_snapshot):
+                _ = SignupFrontend(root, worker, demo=demo)
+                root.mainloop()
         finally:
             worker.close()
             worker.join()
@@ -73,13 +76,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--mode real requires --server-url, --websocket-url, and --data-dir")
     try:
         advertised_port, path = peer_address(args.websocket_url)
+        protocol_settings = ProtocolWsSettings.from_env(environ)
     except ValueError as error:
         parser.error(str(error))
     bind_port = args.websocket_bind_port if args.websocket_bind_port is not None else advertised_port
     if not 1 <= bind_port <= 65535:
         parser.error("--websocket-bind-port must be between 1 and 65535")
     _run_real(tk.Tk(), args.server_url, args.websocket_url, args.data_dir,
-              args.websocket_bind_host, bind_port, path, args.display_name)
+              args.websocket_bind_host, bind_port, path, args.display_name, protocol_settings)
 
 
 if __name__ == "__main__":

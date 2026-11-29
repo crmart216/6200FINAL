@@ -26,6 +26,7 @@ from .models.local_invitation_package import LocalInvitationPackage
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
+from .protocol_snapshot import ProtocolSnapshot, build_snapshot
 from .state_store import ClientStateStore
 
 
@@ -148,6 +149,22 @@ class ClientBackend:
         cutoff = max((entry.index for entry in entries), default=0)
         capture = freeze(state, identity.profile, cutoff)
         return capture.model_dump_json(), f"Copied demo capture for {state.title} at #{cutoff}."
+
+    def protocol_snapshot(self, group_id: str) -> ProtocolSnapshot | None:
+        with self._state_store.read_transaction():
+            identity = self._state_store.load_identity()
+            if identity is None or identity.api_token is None:
+                return None
+            group = self._state_store.load_group(group_id)
+            if group is None or group.status != "confirmed":
+                return None
+            membership = self._state_store.load_membership(group_id)
+            if membership is None and group.summary.founder_id != identity.profile.id:
+                return None
+            if membership is not None and not membership.active:
+                return None
+            state, roster = self._chat.applied_state_and_roster(identity, group_id)
+        return build_snapshot(state, roster, identity.profile)
 
     def chat_epoch(self, group_id: str) -> int:
         identity, _ = self._registered_identity()

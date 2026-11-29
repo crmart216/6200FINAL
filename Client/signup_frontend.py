@@ -3,6 +3,7 @@
 import sqlite3
 import tkinter as tk
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -24,6 +25,7 @@ from .models.membership import MembershipSyncResult
 from .models.server_invitation import ServerInvitation
 from .models.types import InvitationDecision
 from .models.user_profile import UserProfile
+from .protocol_snapshot import ProtocolSnapshot
 
 
 class SignupBackend(ChatBackend, Protocol):
@@ -56,6 +58,8 @@ class SignupBackend(ChatBackend, Protocol):
     def sync_membership(self) -> MembershipSyncResult: ...
 
     def group_members(self, group_id: str) -> tuple[str, ...]: ...
+
+    def protocol_snapshot(self, group_id: str) -> ProtocolSnapshot | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +227,21 @@ _CHAT_INPUT_ERRORS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _SnapshotRequest:
+    group_id: str
+    response: Future[ProtocolSnapshot | None]
+
+    def resolve(self, backend: SignupBackend) -> None:
+        if self.response.set_running_or_notify_cancel():
+            try:
+                snapshot = backend.protocol_snapshot(self.group_id)
+            except Exception as error:
+                self.response.set_exception(error)
+            else:
+                self.response.set_result(snapshot)
+
+
 class SignupWorker:
     """Open, use, and close a backend on one thread. Results contain only UI data."""
 
@@ -232,7 +251,10 @@ class SignupWorker:
         display_name: str | None = None,
     ) -> None:
         self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult | ChatResult] = Queue()
-        self._requests: Queue[str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest | ChatRequest | None] = Queue()
+        self._requests: Queue[
+            str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest
+            | ChatRequest | _SnapshotRequest | None
+        ] = Queue()
         self._hints: SyncHints | None = hints
         self._next_reconcile: float = 0.0
         self._known_groups: GroupLists | None = None
@@ -263,6 +285,11 @@ class SignupWorker:
 
     def request_chat(self, request: ChatRequest) -> None:
         self._requests.put(request)
+
+    def request_protocol_snapshot(self, group_id: str) -> Future[ProtocolSnapshot | None]:
+        response: Future[ProtocolSnapshot | None] = Future()
+        self._requests.put(_SnapshotRequest(group_id, response))
+        return response
 
     def close(self) -> None:
         if not self._stopping.is_set():
@@ -311,6 +338,8 @@ class SignupWorker:
                         self.results.put(self._chat(backend, request))
                         if request.action != "history":
                             self._refresh_active_groups(backend)
+                    elif isinstance(request, _SnapshotRequest):
+                        request.resolve(backend)
                     elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:
