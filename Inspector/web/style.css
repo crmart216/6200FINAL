@@ -22,3 +22,6 @@ td, th { text-align: left; padding: .65rem; border-bottom: 1px solid #d9e1e3; } 
 .message { white-space: pre-wrap; overflow-wrap: anywhere; } .success { color: #116446; } [role=alert] { color: #922c24; }
 @media(max-width: 650px) { .controls { grid-template-columns: 1fr; } }
 .reload { background: transparent; color: #125e54; }
+textarea { display: block; width: 100%; margin: .5rem 0 1rem; padding: .65rem; resize: vertical; }
+tbody tr { cursor: pointer; }
+tr.focused { background: #e3f2ed; }
