@@ -1,103 +1,63 @@
 # Local transcript inspector
 
-Use a dedicated demo database and one inspector process per run. The local backend
-sends the environment-configured demo key in X-Demo-Key only to GET /api/groups/
-and GET /api/groups/{group_id}/messages. The group list carries display names,
-active epochs and committed high-water marks. The second read returns archived
-envelopes ordered by transcript_index. Ordinary bearer reads keep their
-membership-scoped list of transcript indexes, UUIDs and epochs.
-
-With senders paused, Bob's worker registers the current epoch's receive state.
-The local service issues a random token referencing an immutable in-memory capture.
-The browser submits the token in a request body. Restarting the service discards
-all captures. The capture cutoff includes the last committed index at T. For a
-cutoff of seven, #7 is Before T and #8 is After T.
-
-Each row records its boundary label independently of the authenticated result.
-Only Decrypted carries recovered text. Authentication failed records a failed
-cryptographic check. Could not test covers missing packets or chain context.
-Malformed local requests return 422, invalid or expired tokens 401, run/group
-mismatches or stale epochs 409, unknown groups 404 and upstream failures 502.
+Use a fresh, throwaway deployment. Enabling demo archive reads makes all groups
+in that deployment available to the local inspector. Each client with
+`DEMO_CAPTURE_ENABLED=true` can copy a capture from its active group. The JSON
+contains decryption material. Keep it out of files, logs, Git and clipboard
+history. Clear the clipboard and close the inspector tab after the demo.
 
 ## Launch on CachyOS
 
-From the repository root in Bash, with Docker Compose 2.24.4+, Node 22.12+
-(or a newer supported LTS), Python with Tk, and a working desktop display:
+Run these commands in Bash from the repository root in a graphical session with
+Docker Compose, Python, OpenSSL, xauth and X11 or XWayland. The launcher uses
+the existing project .env file. The shell exports below supply fresh credentials
+and a new Compose project for this run.
 
 ```bash
-python -m venv /tmp/6200-inspector-venv
-source /tmp/6200-inspector-venv/bin/activate
-python -m pip install -r Server/requirements-dev.txt -r Client/requirements.txt
-npm --prefix Inspector/web ci
-npm --prefix Inspector/web run build
-
-export COMPOSE_PROJECT_NAME="inspector-$(date +%s)"
-export CHAT_APP_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
-export POSTGRES_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
-export SERVER_INSPECTOR_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-export SERVER_INSPECTOR_ENABLED=true SERVER_PUBLIC_SIGNUP_ENABLED=true SERVER_DEMO_IDENTITIES='[]'
-compose=(docker compose --env-file /dev/null -f compose.yaml -f Inspector/compose.local.yaml)
-"${compose[@]}" up --build -d --wait api
-demo_dir="$(mktemp -d)"
-env -u SERVER_INSPECTOR_KEY python -m Client.client_runner --mode real --display-name Alice \
-  --data-dir "$demo_dir/alice" --server-url http://127.0.0.1:18000 \
-  --websocket-url ws://127.0.0.1:18761 &
-python -m Client.client_runner --mode real --display-name Bob --inspector-demo \
-  --data-dir "$demo_dir/bob" --server-url http://127.0.0.1:18000 \
-  --websocket-url ws://127.0.0.1:18762 &
-until curl -fsS -o /dev/null http://127.0.0.1:8766/; do sleep 1; done
-env -u SERVER_INSPECTOR_KEY xdg-open http://127.0.0.1:8766/
+test -f .env || cp .env.example .env
+export COMPOSE_PROJECT_NAME="capture-demo-$(date +%s)"
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export CHAT_APP_PASSWORD="$(openssl rand -hex 24)"
+export SERVER_INSPECTOR_KEY="$(openssl rand -hex 32)"
+export SERVER_INSPECTOR_ENABLED=true DEMO_CAPTURE_ENABLED=true
+python run_demo.py --mode native
 ```
 
-Open the page once Bob's window appears. The two desktop clients use fresh local
-SQLite stores. Bob hosts the inspector on loopback for the lifetime of his window.
-The separate Compose project owns its demo database. The chat API listens on
-loopback port 18000. The demo key is generated in the shell and used by the API
-and Bob's local inspector. The React bundle uses same-origin requests.
+In a second terminal, open the inspector with `xdg-open http://127.0.0.1:8766/`.
+The web container serves React and proxies requests to the backend. Only the
+backend and chat API receive the archive key. Clients read the transcript index
+and active epoch with their ordinary membership credentials. Capture also works
+with both inspector containers stopped.
 
-1. In Alice's Groups tab, create a group. Refresh the directory, select Bob and
-   invite him. Bob refreshes invitations and accepts. Alice completes the join.
-   Bob syncs membership and opens the same group's chat.
-2. Alice sends seven messages. Pause both senders. Sync Alice, then Bob, until
-   both have applied the rotation. In Bob's chat, click **Capture current
-   decryption state**. Verify the summary shows epoch 2 and cutoff #7, then
-   click **Copy capture token**.
-3. Alice sends two more messages. In the browser choose the group, paste the
-   token and click **Try all messages**. Expect #1–#7 Before T with
-   **Authentication failed**, and #8–#9 After T with **Decrypted** and their
-   original text. Enter 9 and click **Try index** twice. Both attempts should
-   return the same message even after Bob syncs his chat.
-4. Close the two Tk windows and run `"${compose[@]}" down` in the launching shell
-   to stop this rehearsal's services. Bob's capture expires when his process ends.
+## Rehearse the rotation
 
-## Checks
+1. Create a new group in Alice’s client. Invite Bob, accept in Bob’s client,
+   complete the join in Alice’s client, then sync membership in Bob’s client.
+2. Send seven messages from Alice. Pause sends and sync Alice and Bob until
+   both apply the rotation. In Bob’s chat, click **Copy demo capture**. The
+   status should show cutoff #7. A stale-epoch message means Bob needs to sync.
+3. Send messages eight and nine in the new epoch. Paste the JSON in the
+   inspector and click **Inspect transcript**. Rows #1–#7 should show Before T,
+   Authentication failed and the archived ciphertext. Rows #8–#9 should show
+   After T, Decrypted and the exact text you sent. Click a row to focus its index.
+4. Sync Bob and click **Inspect transcript** again with the same JSON. The rows
+   should match. Stop the foreground launcher with Ctrl+C.
 
-```bash
-python -m Server.tools.run_tests
-python Client/run_tests.py
-python -m pytest -q Security/tests Inspector/tests
-npm --prefix Inspector/web test
-npm --prefix Inspector/web run build
-```
+## Interpreting the report
 
-The server runner creates the disposable `chat_demo_migration_test` database in
-the repository's default Compose project. From a fresh shell using that project
-and the Python environment above, run the PostgreSQL rehearsal with a real
-withdrawn Tk window as follows. Omit `RUN_INSPECTOR_TK=1` for headless capture.
+The cutoff labels every index at or below T as Before T. Authentication decides
+the result independently of that label. Every request starts from a fresh copy
+of the captured sender chains. A missing generation or unusable envelope can
+produce **Could not test**. Both unsuccessful outcomes show the ciphertext string
+from the archive when available. Only authenticated messages show plaintext.
 
-```bash
-export RUN_POSTGRES_TESTS=1
-export SERVER_MIGRATION_TEST_URL="$(python - <<'PY'
-import subprocess
-from sqlalchemy import URL
-def compose(*args):
-    return subprocess.check_output(["docker", "compose", *args], text=True).strip()
-port = int(compose("port", "db", "5432").rsplit(":", 1)[1])
-password = compose("exec", "-T", "db", "printenv", "CHAT_APP_PASSWORD")
-print(URL.create("postgresql+psycopg", username="chat_demo_app", password=password,
-                 host="127.0.0.1", port=port, database="chat_demo_migration_test").render_as_string(hide_password=False))
-PY
-)"
-RUN_INSPECTOR_TK=1 python -m pytest -q Inspector/tests/test_rehearsal.py
-unset SERVER_MIGRATION_TEST_URL RUN_POSTGRES_TESTS
-```
+Version 1 carries the capturing user, group, applied epoch, timestamp, cutoff,
+epoch transcript hash, sender-data secret and per-leaf receive state. Vacancies
+are JSON nulls and keys use standard Base64. Treat submitted names, cutoff and
+other metadata as claims by the person supplying the capture. There is no shared
+deployment identifier. The backend resolves the submitted group ID through its
+configured demo archive. The browser keeps the capture and report in page memory.
+
+An invalid or unsupported capture returns HTTP 422, a request over 1 MiB returns
+413, an unknown demo group returns 404, and archive access or response failures
+return 502. Check the archive key and API availability for a 502.

@@ -11,6 +11,7 @@ x-server: &server
     SERVER_PUBLIC_SIGNUP_ENABLED: ${SERVER_PUBLIC_SIGNUP_ENABLED:-false}
 
 x-client-env: &client-env
+  DEMO_CAPTURE_ENABLED: ${DEMO_CAPTURE_ENABLED:-false}
   DISPLAY: ${DISPLAY:-}
   XAUTHORITY: /run/demo.Xauthority
 
@@ -80,7 +81,7 @@ services:
   api:
     <<: *server
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -112,6 +113,39 @@ services:
       - *x11
       - *xauth
       - bob-data:/data
+
+  inspector-backend:
+    build:
+      context: .
+      dockerfile: Inspector/backend.Dockerfile
+    image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector-backend:local
+    environment:
+      INSPECTOR_SERVER_URL: http://api:8000
+      SERVER_INSPECTOR_KEY: ${SERVER_INSPECTOR_KEY:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8766/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  inspector:
+    build:
+      context: .
+      dockerfile: Inspector/Dockerfile
+    image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector:local
+    ports:
+      - "127.0.0.1:8766:8767"
+    depends_on:
+      inspector-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8767/"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   edith:
     <<: *client

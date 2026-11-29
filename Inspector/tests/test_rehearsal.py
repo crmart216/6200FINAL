@@ -3,6 +3,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from Inspector.contracts import InspectionResponse
 """Rehearse against both real FastAPI apps with fresh client stores and a disposable archive."""
+from typing import cast
 import os
 import tkinter as tk
 from contextlib import ExitStack, closing, contextmanager
@@ -39,8 +40,10 @@ def capture_with_button(group_id: str, open_backend: Callable[[], AbstractContex
     try:
         wait_for(lambda: group_id in view._chat_group_ids)  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
         view._controller.select_group(group_id)  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
+        root.clipboard_clear()
+        root.clipboard_append("waiting")
         view._chat_buttons["capture"].invoke()  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
-        wait_for(lambda: bool(root.clipboard_get()))
+        wait_for(lambda: root.clipboard_get() != "waiting")
         return root.clipboard_get()
     finally:
         view.close()
@@ -108,14 +111,18 @@ def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.
         epoch = bob.chat_epoch(gid)
         saved = [s.chat_snapshot(gid, epoch) for s in stores]
         assert all(saved)
+        archive_url = f"/api/groups/{gid}/messages"
+        archive = cast(list[dict[str, object]], upstream.get(archive_url).json())
         response = browser.post("/inspector/attempt", content=body)
         assert response.status_code == 200
         data = InspectionResponse.model_validate_json(response.content)
         assert data.capture.last_transcript_index == 7 and data.capture.applied_epoch == epoch
         assert [r.result for r in data.rows] == ["Authentication failed"] * 7 + ["Decrypted"] * 2
         assert [r.plaintext for r in data.rows] == [None] * 7 + ["8", "9"]
+        assert [r.ciphertext for r in data.rows[:7]] == [row["ciphertext"] for row in archive[:7]]
         assert [r.relation for r in data.rows] == ["Before T"] * 7 + ["After T"] * 2
         for _ in range(2):
             assert InspectionResponse.model_validate_json(browser.post("/inspector/attempt", content=body).content).rows == data.rows
         assert saved == [s.chat_snapshot(gid, epoch) for s in stores]
+        assert upstream.get(archive_url).json() == archive
         assert set(demo_reads) == {("GET", "/api/groups/"), ("GET", f"/api/groups/{gid}/messages")}

@@ -392,7 +392,7 @@ def select_browser_port(requested: int) -> int:
 
 
 def build(command: Sequence[str], env: Environment, mode: DisplayMode) -> None:
-    services = ["api", "alice", *([] if mode == "native" else ["demo-display"])]
+    services = ["api", "alice", "inspector", "inspector-backend", *([] if mode == "native" else ["demo-display"])]
     if subprocess.call([*command, "build", *services], cwd=ROOT, env=env):
         raise StartupError("Image build failed. Check registry connectivity, available disk space, and the Docker build output.")
 

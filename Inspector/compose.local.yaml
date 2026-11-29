@@ -1,7 +1,0 @@
-# Use with compose.yaml and a separate Compose project for the inspector rehearsal.
-services:
-  db:
-    ports: !override []
-  api:
-    ports: !override
-      - "127.0.0.1:18000:8000"
