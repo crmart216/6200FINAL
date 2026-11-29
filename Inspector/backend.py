@@ -3,16 +3,20 @@ from contextlib import contextmanager
 from os import environ
 from socket import socket
 from threading import Thread
+from urllib.parse import quote
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import DemoGroup
-from .registry import Registry
+from .contracts import InspectionResponse
+from .inspection import Attempt, inspect
+from .registry import CaptureMismatch, InvalidCapture, Registry
 
 
 class Inspector:
@@ -60,6 +64,29 @@ def create_app(inspector: Inspector) -> FastAPI:
     @app.get("/inspector/groups")
     def groups():
         return {"run_id": inspector.registry.run_id, "groups": inspector.groups()}
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        return JSONResponse({"detail": "Invalid inspection request."}, status_code=422)
+
+    @app.post("/inspector/attempt")
+    def attempt(body: Attempt) -> InspectionResponse:
+        try:
+            capture = inspector.registry.resolve(body.token.get_secret_value(), body.group_id, body.run_id)
+        except InvalidCapture as exc:
+            raise HTTPException(401, str(exc)) from None
+        except CaptureMismatch as exc:
+            raise HTTPException(409, str(exc)) from None
+        group = quote(capture.metadata.group_id, safe="")
+        if group in ("", ".", ".."):
+            raise HTTPException(422, "Invalid group ID.")
+        archive = inspector.read(f"/api/groups/{group}/messages")
+        if not isinstance(archive, list):
+            raise HTTPException(502, "Invalid transcript from the archive.")
+        try:
+            return inspect(capture, archive, body.transcript_index)
+        except ValueError:
+            raise HTTPException(502, "Invalid transcript indexes from the archive.") from None
 
     return app
 
