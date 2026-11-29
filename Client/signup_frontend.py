@@ -213,6 +213,7 @@ def _invitation_error(error: Exception) -> str:
 _RECONCILE_SECONDS = 5
 
 _CHAT_INPUT_ERRORS = {
+    "Sync the selected group before capturing.",
     "Enter a message.",
     "Retry the pending message before sending another.",
     "A newer epoch is published. Sync before sending.",
@@ -400,12 +401,15 @@ class SignupWorker:
         gid, action = request.group_id, request.action
         saved_draft = False
         closed_id = None
+        token = ""
         status = ""
         before: tuple[ChatEntry, ...] | None = None
         try:
             before = backend.chat_history(gid)
             if action in ("sync", "live"):
                 status = self._sync_chat(backend, gid)
+            elif action == "capture":
+                token, status = backend.capture_chat(gid)
             elif action != "history":
                 if action == "send":
                     _ = backend.send_chat(gid, request.body)
@@ -449,7 +453,7 @@ class SignupWorker:
                 saved_draft = True
                 if status.startswith("Epoch closed."):
                     closed_id = added.id
-        return ChatResult(request, history, status, saved_draft, closed_id)
+        return ChatResult(request, history, status, saved_draft, closed_id, token)
 
     @staticmethod
     def _invitations(
@@ -660,6 +664,7 @@ class SignupController:
             status = chat.status
         self._conversations[group_id] = Conversation(
             history, status, draft, chat.busy if background else False, frozenset(closed_ids),
+            result.capture_token or chat.capture_token,
         )
         if group_id == self._state.selected_group_id:
             self._show(self._state)
@@ -828,7 +833,7 @@ class SignupController:
 class SignupFrontend:
     """Show signup or the restored account on the Tkinter thread."""
 
-    def __init__(self, root: tk.Tk, worker: SignupWorker) -> None:
+    def __init__(self, root: tk.Tk, worker: SignupWorker, demo: bool = False) -> None:
         self._root: tk.Tk = root
         root.title("6200 Group Chat")
         root.geometry("760x660")
@@ -982,6 +987,11 @@ class SignupFrontend:
         labels: tuple[tuple[ChatAction, str], ...] = (
             ("send", "Send"), ("sync", "Sync"), ("retry", "Retry"), ("recover", "Recover"),
         )
+        self._capture_value = tk.StringVar(master=root)
+        if demo:
+            labels += (("capture", "Capture current decryption state"),)
+            ttk.Entry(self._chat_tab, textvariable=self._capture_value, state="readonly").pack(fill="x")
+            ttk.Button(self._chat_tab, text="Copy capture token", command=self._copy_capture).pack(anchor="w")
         for action, label in labels:
             button = ttk.Button(actions, text=label, command=self._chat_command(action))
             button.pack(side="left", padx=(0, 5))
@@ -1168,6 +1178,11 @@ class SignupFrontend:
             self._controller.select_group(self._chat_group_ids[index])
             self._controller.request_chat("history")
 
+    def _copy_capture(self) -> None:
+        if token := self._capture_value.get():
+            self._root.clipboard_clear()
+            self._root.clipboard_append(token)
+
     def _render_chat(self, state: SignupState) -> None:
         groups = state.groups.confirmed
         self._chat_group_ids = tuple(group.id for group in groups)
@@ -1199,6 +1214,9 @@ class SignupFrontend:
             ("retry", ready and pending_row is not None and not closed),
             ("recover", ready and closed),
         )
+        if "capture" in self._chat_buttons:
+            enabled_actions += (("capture", ready and pending_row is None),)
+            self._capture_value.set(chat.capture_token)
         for action, enabled in enabled_actions:
             _ = self._chat_buttons[action].configure(state="normal" if enabled else "disabled")
         self._chat_status.set(chat.status or (

@@ -1,5 +1,6 @@
 """Coordinate signup, local account restoration, and directory reads."""
 
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -41,6 +42,7 @@ class ClientBackend:
         identity_service: IdentityService,
         api_client: ApiClient,
         websocket_url: str,
+        capture: Callable[[ManagedGroupState, str], tuple[str, str]] | None = None,
     ) -> None:
         self._state_store: ClientStateStore = state_store
         self._identity_service: IdentityService = identity_service
@@ -52,6 +54,7 @@ class ClientBackend:
             self._state_store, self._api_client, self._groups, self._key_packages,
         )
 
+        self._capture = capture
         self._chat: ChatService = ChatService(state_store, api_client, self._membership)
         self._membership.before_advance = self._chat.drain_closed_epoch
 
@@ -133,6 +136,12 @@ class ClientBackend:
             return ()
         return tuple(dict.fromkeys(user.websocket_url for user in self._api_client.list_users(token)
                                   if user.profile.id in peers))
+
+    def capture_chat(self, group_id: str) -> tuple[str, str]:
+        if self._capture is None:
+            raise ValueError("Inspector demo is disabled.")
+        identity, _ = self._registered_identity()
+        return self._capture(self._chat.applied_state(identity, group_id), identity.profile.id)
 
     def chat_epoch(self, group_id: str) -> int:
         identity, _ = self._registered_identity()

@@ -40,6 +40,9 @@ class ChatService:
             raise ValueError("Stored ratchets do not match the applied group state.")
         return restored, roster, saved
 
+    def applied_state(self, identity: LocalIdentity, group_id: str) -> ManagedGroupState:
+        return self._load(identity, group_id)[0]
+
     def send(self, identity: LocalIdentity, token: str, group_id: str, body: str) -> ChatEntry:
         if not body.strip():
             raise ValueError("Enter a message.")

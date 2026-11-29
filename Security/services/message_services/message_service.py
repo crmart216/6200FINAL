@@ -62,6 +62,20 @@ class MessageService:
             ),
         )
 
+    def current_receive_chains(self, state: ManagedGroupState) -> tuple[SenderRatchet | None, ...]:
+        """Snapshot each occupied leaf at its current generation under the ratchet lock."""
+        state, secrets = self._require_state(state)
+        context = self._context(state)
+        with _RATCHET_LOCK:
+            chains = []
+            for leaf, key in enumerate(state.member_signing_keys):
+                if key is None:
+                    chains.append(None)
+                    continue
+                current = self._ratchet(state, secrets, context, leaf)
+                chains.append(SenderRatchet(current.chain_secret, current.next_generation))
+            return tuple(chains)
+
     def encrypt(
         self, sender: User, state: GroupState, plaintext: str
     ) -> ApplicationMessage:
