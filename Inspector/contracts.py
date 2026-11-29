@@ -1,10 +1,10 @@
 """Wire types shared by the isolated demo reader and local inspector."""
-from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 
+from .capture import Metadata, Relation
 from Server.schemas.archived_message_response import ArchivedMessageResponse
 
 
@@ -12,21 +12,8 @@ from Server.schemas.demo_group import DemoGroup as DemoGroup
 
 
 DemoEnvelope = ArchivedMessageResponse
-Relation = Literal["Before T", "After T"]
+
 Outcome = Literal["Decrypted", "Authentication failed", "Could not test"]
-
-
-class CaptureMetadata(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    run_id: str
-    group_id: str
-    capturing_member: str
-    epoch: int = Field(ge=0)
-    captured_at: datetime
-    cutoff: int = Field(ge=0)
-
-    def relation(self, transcript_index: int) -> Relation:
-        return "Before T" if transcript_index <= self.cutoff else "After T"
 
 
 class InspectionRow(BaseModel):
@@ -35,9 +22,10 @@ class InspectionRow(BaseModel):
     epoch: int | None = None
     relation: Relation
     result: Outcome
+    ciphertext: str | None = None
     plaintext: str | None = None
 
 
 class InspectionResponse(BaseModel):
-    capture: CaptureMetadata
+    capture: Metadata
     rows: list[InspectionRow]

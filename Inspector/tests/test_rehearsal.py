@@ -1,3 +1,7 @@
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager
+from pathlib import Path
+from Inspector.contracts import InspectionResponse
 """Rehearse against both real FastAPI apps with fresh client stores and a disposable archive."""
 import os
 import tkinter as tk
@@ -15,16 +19,16 @@ from Client.identity import IdentityService
 from Client.signup_frontend import SignupFrontend, SignupWorker
 from Client.state_store import ClientStateStore
 from Inspector.backend import Inspector, create_app
-from Server.tests.test_public_registration import client, engine
+from Server.tests.test_public_registration import client as client, engine as engine
 
 
-def capture_with_button(group_id, open_backend):
+def capture_with_button(group_id: str, open_backend: Callable[[], AbstractContextManager[ClientBackend]]) -> str:
     root = tk.Tk()
     root.withdraw()
     worker = SignupWorker(open_backend)
     view = SignupFrontend(root, worker, demo=True)
 
-    def wait_for(predicate):
+    def wait_for(predicate: Callable[[], bool]) -> None:
         deadline = monotonic() + 5
         while not predicate():
             if monotonic() > deadline:
@@ -33,24 +37,24 @@ def capture_with_button(group_id, open_backend):
             sleep(0.01)
 
     try:
-        wait_for(lambda: group_id in view._chat_group_ids)
-        view._controller.select_group(group_id)
-        view._chat_buttons["capture"].invoke()
-        wait_for(lambda: bool(view._capture_value.get()))
-        return view._capture_value.get()
+        wait_for(lambda: group_id in view._chat_group_ids)  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
+        view._controller.select_group(group_id)  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
+        view._chat_buttons["capture"].invoke()  # pyright: ignore[reportPrivateUsage] -- exercise the Tk capture controls
+        wait_for(lambda: bool(root.clipboard_get()))
+        return root.clipboard_get()
     finally:
         view.close()
         worker.join()
 
 
 @pytest.mark.parametrize("engine", ["postgres"], indirect=True)
-def test_live_rehearsal(client, tmp_path, monkeypatch):
+def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     key = token_urlsafe()
     monkeypatch.setenv("SERVER_INSPECTOR_ENABLED", "true")
     monkeypatch.setenv("SERVER_INSPECTOR_KEY", key)
-    demo_reads = []
+    demo_reads: list[tuple[str, str]] = []
 
-    def forward(request):
+    def forward(request: httpx.Request) -> httpx.Response:
         if request.headers.get("X-Demo-Key"):
             demo_reads.append((request.method, request.url.path))
         response = client.request(request.method, request.url.raw_path.decode(),
@@ -63,57 +67,55 @@ def test_live_rehearsal(client, tmp_path, monkeypatch):
                                                     headers={"X-Demo-Key": key}))
         inspector = Inspector(upstream)
         browser = stack.enter_context(TestClient(create_app(inspector), base_url="http://localhost"))
-        clients = []
-        stores = []
+        clients: list[ClientBackend] = []
+        stores: list[ClientStateStore] = []
         for name in ("Alice", "Bob"):
             store = stack.enter_context(closing(ClientStateStore(tmp_path / name)))
             api = stack.enter_context(closing(ApiClient("http://demo", transport=transport)))
             backend = ClientBackend(store, IdentityService(), api, f"ws://{name.lower()}:8765",
-                                    inspector.capture if name == "Bob" else None)
-            backend.register(name)
+                                    demo_capture=True)
+            _ = backend.register(name)
             clients.append(backend)
             stores.append(store)
         alice, bob = clients
         gid = alice.create_group("Rehearsal").id
-        invite = alice.invite_user(gid, bob.get_registered_profile().id)
-        bob.respond_to_invitation(invite.invitation_id, "accept")
-        alice.complete_join(invite.invitation_id)
-        bob.sync_membership()
+        profile = bob.get_registered_profile()
+        assert profile is not None
+        invite = alice.invite_user(gid, profile.id)
+        _ = bob.respond_to_invitation(invite.invitation_id, "accept")
+        _ = alice.complete_join(invite.invitation_id)
+        _ = bob.sync_membership()
         for number in range(1, 8):
             assert alice.send_chat(gid, str(number)).index == number
-        alice.sync_chat(gid)
+        _ = alice.sync_chat(gid)
         assert alice.chat_epoch(gid) > bob.chat_epoch(gid)
-        bob.sync_chat(gid)
+        _ = bob.sync_chat(gid)
         assert alice.chat_epoch(gid) == bob.chat_epoch(gid)
         if os.getenv("RUN_INSPECTOR_TK") == "1":
             @contextmanager
-            def worker_backend():
+            def worker_backend() -> Generator[ClientBackend]:
                 with closing(ClientStateStore(tmp_path / "Bob")) as store, closing(ApiClient(
                     "http://demo", transport=transport
                 )) as api:
-                    yield ClientBackend(store, IdentityService(), api, "ws://bob:8765", inspector.capture)
+                    yield ClientBackend(store, IdentityService(), api, "ws://bob:8765", demo_capture=True)
 
-            token = capture_with_button(gid, worker_backend)
+            body = capture_with_button(gid, worker_backend)
         else:
-            token, _ = bob.capture_chat(gid)
+            body, _ = bob.capture_chat(gid)
         for number in (8, 9):
-            alice.send_chat(gid, str(number))
-        bob.sync_chat(gid)
+            _ = alice.send_chat(gid, str(number))
+        _ = bob.sync_chat(gid)
         epoch = bob.chat_epoch(gid)
         saved = [s.chat_snapshot(gid, epoch) for s in stores]
         assert all(saved)
-        directory = browser.get("/inspector/groups").json()
-        body = dict(token=token, group_id=gid, run_id=directory["run_id"])
-        response = browser.post("/inspector/attempt", json=body)
+        response = browser.post("/inspector/attempt", content=body)
         assert response.status_code == 200
-        data = response.json()
-        assert data["capture"]["cutoff"] == 7 and data["capture"]["epoch"] == epoch
-        assert [r["result"] for r in data["rows"]] == ["Authentication failed"] * 7 + ["Decrypted"] * 2
-        assert [r["plaintext"] for r in data["rows"]] == [None] * 7 + ["8", "9"]
-        assert [r["relation"] for r in data["rows"]] == ["Before T"] * 7 + ["After T"] * 2
+        data = InspectionResponse.model_validate_json(response.content)
+        assert data.capture.last_transcript_index == 7 and data.capture.applied_epoch == epoch
+        assert [r.result for r in data.rows] == ["Authentication failed"] * 7 + ["Decrypted"] * 2
+        assert [r.plaintext for r in data.rows] == [None] * 7 + ["8", "9"]
+        assert [r.relation for r in data.rows] == ["Before T"] * 7 + ["After T"] * 2
         for _ in range(2):
-            assert browser.post("/inspector/attempt", json=body | {"transcript_index": 9}).json()["rows"] == data["rows"][8:]
+            assert InspectionResponse.model_validate_json(browser.post("/inspector/attempt", content=body).content).rows == data.rows
         assert saved == [s.chat_snapshot(gid, epoch) for s in stores]
-        assert browser.post("/inspector/attempt", json=body | {"token": "invalid"}).status_code == 401
-        assert browser.post("/inspector/attempt", json=body | {"run_id": "other"}).status_code == 409
         assert set(demo_reads) == {("GET", "/api/groups/"), ("GET", f"/api/groups/{gid}/messages")}
