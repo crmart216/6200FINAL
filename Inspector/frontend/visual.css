@@ -29,14 +29,14 @@
 .visual-page .visual-hero p { font-size: 1rem; }
 .visual-page :focus-visible { outline-color: var(--mint); }
 .visual-controls {
-  display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: end; gap: 12px; margin: 24px 0 18px;
+  display: grid; grid-template-columns: minmax(0, 34rem) auto; justify-content: start; align-items: end; gap: 12px; margin: 24px 0 18px;
 }
 .visual-page label { display: block; color: var(--muted); font-size: .78rem; font-weight: 650; }
 .visual-page input, .visual-page select {
   min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--field);
   color: var(--text); padding: 8px 10px; font-size: .88rem;
 }
-.visual-controls input, .visual-controls select { display: block; width: 100%; box-sizing: border-box; }
+.visual-controls input { display: block; width: 100%; box-sizing: border-box; }
 .visual-page input::placeholder { color: #8a9ab8; }
 .visual-controls button {
   border: 1px solid var(--mint); color: #132729; background: var(--mint); border-radius: 8px;
@@ -103,7 +103,6 @@
 @media (max-width: 900px) {
   .visual-layout { grid-template-columns: 1fr; }
   .visual-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .visual-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .visual-controls button { justify-self: start; }
 }
 @media (max-width: 620px) {

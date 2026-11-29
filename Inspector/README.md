@@ -41,18 +41,27 @@ export DEMO_PROTOCOL_REGISTRATION_KEY="$(openssl rand -hex 32)"
 python run_demo.py --mode native
 ```
 
-1. Open `http://127.0.0.1:8766/visual`. Alice and Bob appear by name once
-   their read-only listeners are ready.
-2. Have Alice create a group and invite Bob. Once Bob has applied the join,
-   click **Copy group ID** in chat. Paste the ID into **Live protocol view**,
-   choose Alice and Bob, and click **Connect**. Both client rows should show
-   **Live**.
+1. Have Alice create a group. Invite Bob, Edith, and Fred. In each invited
+   client, accept the invitation, complete the join from Alice’s client, then
+   sync membership in the other clients so they apply the new epoch.
+2. Open `http://127.0.0.1:8766/visual`. Use **Copy group ID** in chat, paste
+   the ID, and click **Connect**. The page subscribes to registered clients
+   automatically. **View as** lists clients that have supplied a group snapshot.
+   Each tree shows that client’s applied epoch and sender generations.
 3. Send a message from Alice. The sender trace appears when the archive
-   receipt is saved. Bob's receiver trace appears after he applies the message.
-4. Run `docker compose restart inspector-backend` in the same Compose project.
-   Both clients should reappear automatically as their registrations renew. Run
-   `docker compose stop bob` and allow up to 25 seconds for Bob to appear
-   offline in the current selection.
+   receipt is saved. Bob, Edith, and Fred each have a receiver card. Their
+   traces appear as they apply the message.
+4. With the page still open, select Fred’s tree and invite Greg. Accept and
+   complete the join, then sync membership. Greg appears in **View as**, and
+   Fred remains selected. A registered client waiting to apply its join can
+   show **Group state unavailable** and is retried automatically.
+5. Send another message. Verify that four receiver cards appear and that each
+   of the five trees can be selected while the message trace stays visible.
+   Select the earlier message to see its original epoch and three receivers.
+6. To check registration recovery in the same Compose project, run
+   `docker compose stop bob`. Allow up to 25 seconds for Bob’s retained tree
+   to be marked stale, then run `docker compose start bob` and wait for a
+   fresh snapshot.
 
 Clients renew every five seconds and the Inspector expires leases after
 20 seconds. The registration credential is shared between the demo clients
@@ -61,10 +70,11 @@ display names, and same-origin WebSocket paths. The Inspector maps each alias
 to its configured Compose listener. Client feed ports stay inside Docker.
 The **Transcript inspector** link opens the original capture workflow at `/`.
 
-The browser requests a fresh snapshot on reconnect or after a stream gap.
-The feed starts at that snapshot and streams new events. Earlier
-messages can be selected from the messages observed during the current
-connection session. The key, nonce, and chain display values are synthetic.
+Each connection requests a fresh snapshot after a reconnect or stream gap.
+The feed starts at that snapshot and streams new events. The page keeps up to
+48 messages for the selected group and uses the roster from the message’s epoch
+when available. When the roster is missing, the receiver cards show the receipts
+observed so far. The key, nonce, and chain display values are synthetic.
 
 ## Development and verification
 
