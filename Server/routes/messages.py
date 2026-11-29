@@ -5,6 +5,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, HTTPException, Path, Query
 
+from ..core.demo_read import DemoKey, OptionalBearer, require_demo
+from ..core.dependencies import get_current_identity
 from ..schemas.archive_receipt import ArchiveReceipt
 from ..schemas.archive_status import ArchiveStatus
 from ..schemas.archived_message_response import ArchivedMessageResponse
@@ -60,11 +62,16 @@ def upload(
 
 def transcript(
     group_id: GroupId, 
-    caller: Caller, 
-    db: Database
-) -> list[TranscriptEntry]:
-    """Current members see entries from their own epochs in ascending order with original indices."""
+    db: Database,
+    key: DemoKey,
+    credentials: OptionalBearer,
+) -> list[ArchivedMessageResponse] | list[TranscriptEntry]:
+    """Demo reads include ciphertext. Bearer reads require current and epoch membership."""
     with archive_errors():
+        if key is not None:
+            require_demo(key)
+            return archive.demo_transcript(db, group_id)
+        caller = get_current_identity(credentials)
         return archive.transcript(db, group_id, caller.user_id)
 
 

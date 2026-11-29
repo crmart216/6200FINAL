@@ -8,11 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from Server.schemas.archived_message_response import ArchivedMessageResponse
 
 
-class DemoGroup(BaseModel):
-    group_id: str
-    group_name: str
-    active_epoch: int
-    last_transcript_index: int
+from Server.schemas.demo_group import DemoGroup as DemoGroup
 
 
 DemoEnvelope = ArchivedMessageResponse
