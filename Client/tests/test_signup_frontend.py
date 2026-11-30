@@ -1,3 +1,4 @@
+import tkinter as tk
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -5,7 +6,8 @@ from datetime import UTC, datetime
 from queue import Queue
 from threading import get_ident
 from time import monotonic, sleep
-from typing import override
+from tkinter import ttk
+from typing import cast, override
 from uuid import UUID
 
 import pytest
@@ -21,12 +23,15 @@ from Client.models.invitations.server_invitation import ServerInvitation
 from Client.models.invitations.types import InvitationDecision
 from Client.models.accounts.user_profile import UserProfile
 from Client.inspection.protocol_snapshot import ProtocolSnapshot
-from Client.ui.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
+from Client.backend.prototype_backend import PrototypeBackend
+from Client.ui.client_frontend import ClientFrontend
+from Client.ui.signup_frontend import GroupLists, SignupController, SignupFrontend, SignupState, SignupWorker
 
 _PROFILE = UserProfile("user-1", "Ryan Martin")
 _FIRST_PEER = UserProfile("user-2", "Ryan Martin")
 _NEXT_PEER = UserProfile("user-3", "Alice Chen")
 _DIRECTORY_PROMPT = "Click Refresh to load available users."
+_APP_TITLE = "6200 Foward-Secure Group Messaging"
 
 
 class FakeBackend:
@@ -198,6 +203,50 @@ def _poll_next(controller: SignupController, states: list[SignupState]) -> Signu
             return states[-1]
         sleep(0.005)
     pytest.fail("The worker did not deliver a UI state.")
+
+
+def _tk_window() -> tk.Tk:
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"Tk display unavailable: {error}")
+    root.withdraw()
+    return root
+
+
+def _has_branding(frame: tk.Misc) -> bool:
+    return any(isinstance(child, ttk.Label) and cast(str, child.cget("text")) == _APP_TITLE
+               for child in frame.winfo_children())
+
+
+def test_prototype_window_uses_app_title_in_signup_and_chat() -> None:
+    root = _tk_window()
+    try:
+        frontend = ClientFrontend(root, PrototypeBackend(root.after))
+        assert root.title() == _APP_TITLE
+        assert _has_branding(frontend.signup)
+        assert _has_branding(frontend.chat.winfo_children()[0])
+    finally:
+        root.destroy()
+
+
+def test_real_window_keeps_exact_app_title_after_sign_in() -> None:
+    root = _tk_window()
+    worker = SignupWorker(FakeBackend(_PROFILE).open)
+    frontend = SignupFrontend(root, worker)
+    try:
+        assert root.title() == _APP_TITLE
+        assert _has_branding(root.winfo_children()[0])
+        status = frontend._status  # pyright: ignore[reportPrivateUsage] -- wait for the signed-in view
+        deadline = monotonic() + 3
+        while monotonic() < deadline and not status.get().startswith("Signed in"):
+            root.update()
+            sleep(0.01)
+        assert status.get() == f"Signed in as {_PROFILE.display_name}"
+        assert root.title() == _APP_TITLE
+    finally:
+        frontend.close()
+        worker.join()
 
 
 @pytest.mark.parametrize("profile", [None, _PROFILE])

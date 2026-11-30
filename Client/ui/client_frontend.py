@@ -11,6 +11,7 @@ from tkinter.scrolledtext import ScrolledText
 from typing import Literal, ParamSpec, TypeVar
 
 from ..backend.prototype_backend import Group, Invitation, Message, PrototypeBackend, User
+from . import APP_TITLE
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -29,14 +30,14 @@ class ClientFrontend:
         self.drafts: dict[str, str] = {}
         self.status: tk.StringVar = tk.StringVar(master=root)
         self.draft: tk.StringVar = tk.StringVar(master=root)
-        root.title("6200 Group Chat")
+        root.title(APP_TITLE)
         root.geometry("1100x640")
         root.minsize(920, 500)
         ttk.Style(root).configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
         self.page: ttk.Frame = ttk.Frame(root, padding=18)
         self.page.pack(fill="both", expand=True)
         self.signup: ttk.Frame = ttk.Frame(self.page, padding=24)
-        ttk.Label(self.signup, text="6200 Group Chat", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(self.signup, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
         ttk.Label(self.signup, text="Display name").pack(anchor="w", pady=(22, 4))
         self.name: ttk.Entry = ttk.Entry(self.signup, width=36)
         self.name.pack(fill="x")
@@ -47,7 +48,7 @@ class ClientFrontend:
         self.chat: ttk.Frame = ttk.Frame(self.page)
         header = ttk.Frame(self.chat)
         header.pack(fill="x", pady=(0, 16))
-        ttk.Label(header, text="6200 Group Chat", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text=APP_TITLE, style="Title.TLabel").pack(side="left")
         self.signin_label: ttk.Label = ttk.Label(header)
         self.signin_label.pack(side="right")
 

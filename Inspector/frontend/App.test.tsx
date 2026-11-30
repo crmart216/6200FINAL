@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
+/// <reference types="vite/client" />
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { App } from "./App";
+import html from "./index.html?raw";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -21,6 +24,69 @@ const compactCapture = {
 function paste(input: HTMLTextAreaElement, text: string) {
   return fireEvent.paste(input, {clipboardData: {getData: () => text}});
 }
+
+const inspectButton = () => screen.getByRole<HTMLButtonElement>("button", {name: "Inspect Encrypted Messages"});
+
+it("uses the new page heading, action, branding and browser tab title", () => {
+  render(<App/>);
+  const title = "6200 Foward-Secure Group Messaging";
+  expect(new DOMParser().parseFromString(html, "text/html").title).toBe(title);
+  expect(within(screen.getByRole("navigation", {name: "Inspector"})).getByText(title)).toBeTruthy();
+  expect(screen.getByRole("heading", {name: "Malory's Message Decryption Tool"})).toBeTruthy();
+  expect(inspectButton().disabled).toBe(true);
+});
+
+it("shows an independent, read-only skeleton of every version 1 field immediately below the input", () => {
+  render(<App/>);
+  const input = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
+  const example = screen.getByLabelText("Capture JSON skeleton", {selector: "pre"});
+  expect(input.closest("label")?.nextElementSibling).toBe(example.closest("figure"));
+  expect(example.isContentEditable).toBeFalsy();
+  const sample = example.textContent ?? "";
+  expect(JSON.parse(sample)).toEqual({
+    format_version: "1",
+    metadata: {
+      user_id: expect.any(String), display_name: expect.any(String), group_id: expect.any(String),
+      group_name: expect.any(String), applied_epoch: expect.any(Number), captured_at: expect.stringMatching(/Z$/),
+      last_transcript_index: expect.any(Number),
+    },
+    epoch_transcript_hash: expect.stringContaining("Base64"),
+    sender_data_secret: expect.stringContaining("Base64"),
+    leaves: [{public_signing_key: expect.stringContaining("Base64"), chain_secret: expect.stringContaining("Base64"),
+      next_generation: expect.any(Number)}, null],
+  });
+  expect(paste(input, JSON.stringify({...compactCapture, sender_data_secret: "private-pasted-value"}))).toBe(false);
+  expect(example.textContent).toBe(sample);
+  expect(example.textContent).not.toContain("private-pasted-value");
+});
+
+it("resizes after editing and paste formatting and shrinks back when cleared", () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
+    return Math.max(Number.parseFloat(this.style.height) || 100, this.value.split("\n").length * 20);
+  });
+  render(<App/>);
+  const input = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
+  expect(input.style.height).toBe("100px");
+  input.focus();
+  fireEvent.input(input, {target: {value: "{\n" + "\n".repeat(14)}});
+  expect(input.style.height).toBe("320px");
+  expect(document.activeElement).toBe(input);
+  fireEvent.input(input, {target: {value: "{}"}});
+  expect(input.style.height).toBe("100px");
+
+  const compact = JSON.stringify({...compactCapture, leaves: Array.from({length: 12}, () => null)});
+  input.select();
+  expect(paste(input, compact)).toBe(false);
+  const formatted = JSON.stringify(JSON.parse(compact), null, 2);
+  expect(input.value).toBe(formatted);
+  expect(input.style.height).toBe(`${formatted.split("\n").length * 20}px`);
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.input(input, {target: {value: ""}});
+  expect(input.style.height).toBe("100px");
+  expect(inspectButton().disabled).toBe(true);
+});
 
 it("formats a complete pasted capture without submitting or changing its JSON data", () => {
   const fetch = vi.fn();
@@ -66,13 +132,13 @@ it("submits only the pasted capture, focuses a row and clears results on retry",
   render(<App/>);
   expect(screen.getAllByRole("textbox")).toHaveLength(1);
   fireEvent.change(screen.getByLabelText("Demo capture JSON"), {target: {value: '{"format_version":"1"}'}});
-  fireEvent.click(screen.getByText("Inspect transcript"));
+  fireEvent.click(inspectButton());
   expect((await screen.findByText("<b>eight</b>")).children.length).toBe(0);
   expect(screen.getByText("<cipher>").children.length).toBe(0);
   expect(fetch.mock.calls[0][1].body).toBe('{"format_version":"1"}');
   fireEvent.click(screen.getByText("After T"));
   expect(screen.getByText("#8").getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByText("Inspect transcript"));
+  fireEvent.click(inspectButton());
   expect(screen.queryByText("<b>eight</b>")).toBeNull();
   expect((await screen.findByRole("alert")).textContent).toContain("Paste the complete capture");
 });
@@ -95,7 +161,7 @@ it("posts a key only for its row and restores the original ciphertext after a fa
   const captureInput = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
   expect(paste(captureInput, JSON.stringify(capture))).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Inspect transcript"));
+  fireEvent.click(inspectButton());
   const row = (index: number) => within(screen.getByRole("row", {name: new RegExp("^#" + index + " ")}));
   await screen.findByText("first cipher");
   expect(fetch.mock.calls[0][1].body).toBe(JSON.stringify(capture, null, 2));

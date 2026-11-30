@@ -1,4 +1,4 @@
-# 6200 Group Chat API
+# 6200 Foward-Secure Group Messaging
 
 Run the commands from the project root with Docker Compose v2. The API publishes
 port 8000. PostgreSQL stays on the Compose network at `db:5432`.

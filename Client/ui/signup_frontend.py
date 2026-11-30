@@ -27,6 +27,7 @@ from ..models.invitations.types import InvitationDecision
 from ..models.accounts.user_profile import UserProfile
 from ..inspection.protocol_events import ProtocolFeed, SnapshotStart
 from ..inspection.protocol_snapshot import ProtocolSnapshot
+from . import APP_TITLE
 
 
 class SignupBackend(ChatBackend, Protocol):
@@ -895,7 +896,7 @@ class SignupFrontend:
 
     def __init__(self, root: tk.Tk, worker: SignupWorker, demo: bool = False) -> None:
         self._root: tk.Tk = root
-        root.title("6200 Group Chat")
+        root.title(APP_TITLE)
         root.geometry("760x660")
         root.minsize(500, 460)
         style = ttk.Style(root)
@@ -906,7 +907,7 @@ class SignupFrontend:
 
         card = ttk.Frame(root, padding=10)
         card.pack(fill="both", expand=True)
-        ttk.Label(card, text="6200 Group Chat", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(card, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
         self._form: ttk.Frame = ttk.Frame(card)
         ttk.Label(self._form, text="Display name").pack(anchor="w", pady=(22, 4))
         self._name: ttk.Entry = ttk.Entry(self._form, width=36)
@@ -1190,8 +1191,6 @@ class SignupFrontend:
     def _render(self, state: SignupState) -> None:
         status = state.status if state.profile is None else f"Signed in as {state.profile.display_name}"
         self._status.set(status)
-        if state.profile is not None:
-            self._root.title(f"6200 Group Chat · {state.profile.display_name}")
         if not state.show_form:
             self._form.pack_forget()
             if state.profile is not None:

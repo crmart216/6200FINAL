@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { Visual } from "./Visual";
 
 type Capture = { group_id: string; group_name: string; user_id: string; display_name: string;
@@ -7,6 +7,26 @@ type Row = { transcript_index: number; epoch: number | null; relation: string; r
   plaintext: string | null; ciphertext: string | null };
 type Report = { capture: Capture; rows: Row[] };
 type KeyResult = { result: string; plaintext: string | null };
+
+const captureSkeleton = JSON.stringify({
+  format_version: "1",
+  metadata: {
+    user_id: "<user ID>",
+    display_name: "<display name>",
+    group_id: "<group ID>",
+    group_name: "<group name>",
+    applied_epoch: 2,
+    captured_at: "2026-01-01T12:00:00Z",
+    last_transcript_index: 7,
+  },
+  epoch_transcript_hash: "<32-byte Base64 transcript hash>",
+  sender_data_secret: "<32-byte Base64 sender data secret>",
+  leaves: [{
+    public_signing_key: "<32-byte Base64 public signing key>",
+    chain_secret: "<32-byte Base64 chain secret>",
+    next_generation: 3,
+  }, null],
+}, null, 2);
 
 function formatCapture(text: string): string | null {
   try {
@@ -38,23 +58,36 @@ function formatCapture(text: string): string | null {
 
 export function App() {
   const live = /^\/visual\/?$/.test(window.location.pathname);
-  return <>
-    <nav className={`inspector-nav${live ? " inspector-nav-live" : ""}`} aria-label="Inspector">
-      <strong>6200 Group Chat</strong>
+  const navigation = <nav className="inspector-nav" aria-label="Inspector">
+      <strong>6200 Foward-Secure Group Messaging</strong>
       <div><a href="/" aria-current={live ? undefined : "page"}>Transcript inspector</a>
         <a href="/visual" aria-current={live ? "page" : undefined}>Live protocol view</a></div>
-    </nav>
-    {live ? <Visual/> : <TranscriptInspector/>}
-  </>;
+    </nav>;
+  return live ? <>{navigation}<Visual/></>
+    : <div className="transcript-app">{navigation}<TranscriptInspector/></div>;
 }
 
 function TranscriptInspector() {
   const [json, setJson] = useState("");
+  const captureInput = useRef<HTMLTextAreaElement>(null);
   const [inspection, setInspection] = useState<{report: Report; captureJson: string} | null>(null);
   const report = inspection?.report;
   const [focus, setFocus] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useLayoutEffect(() => {
+    const input = captureInput.current;
+    if (!input) return;
+    const fit = () => {
+      // Measure from the rows-based height so deleting text can shrink the field.
+      input.style.height = "";
+      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [json]);
 
   function pasteCapture(event: React.ClipboardEvent<HTMLTextAreaElement>) {
     const {value, selectionStart, selectionEnd} = event.currentTarget;
@@ -83,10 +116,15 @@ function TranscriptInspector() {
     } finally { setBusy(false); }
   }
 
-  return <main><header><h1>Transcript inspector</h1></header>
-    <section><label>Demo capture JSON<textarea rows={5} autoComplete="off" spellCheck={false}
+  return <main><header><h1>Malory's Message Decryption Tool</h1></header>
+    <section><label>Demo capture JSON<textarea ref={captureInput} rows={5} autoComplete="off" spellCheck={false}
       value={json} disabled={busy} onChange={e => setJson(e.target.value)} onPaste={pasteCapture}/></label>
-      <button disabled={busy || !json.trim()} onClick={inspect}>Inspect transcript</button></section>
+      <figure className="capture-skeleton">
+        <figcaption id="capture-skeleton-title">Capture JSON skeleton</figcaption>
+        <p>Read-only example. Binary fields contain 32 bytes encoded in standard Base64. A vacant leaf is <code>null</code>.</p>
+        <pre tabIndex={0} aria-labelledby="capture-skeleton-title"><code>{captureSkeleton}</code></pre>
+      </figure>
+      <button disabled={busy || !json.trim()} onClick={inspect}>Inspect Encrypted Messages</button></section>
     {busy && <p role="status">Inspecting transcript…</p>}
     {error && <p role="alert">{error}</p>}
     {inspection && report && <section><h2>{report.capture.group_name}</h2>
@@ -130,7 +168,8 @@ function TranscriptRow({row, focused, captureJson, onFocus}: {
   return <tr className={focused ? "focused" : ""} onClick={onFocus}>
     <td><button aria-pressed={focused}>#{row.transcript_index}</button></td>
     <td>{row.epoch ?? "Unknown"}</td><td>{row.relation}</td>
-    <td aria-live="polite">{busy ? "Checking message key…" : result}</td>
+    <td aria-live="polite" className={result === "Decrypted" && !busy ? "success" : undefined}>
+      {busy ? "Checking message key…" : result}</td>
     <td><strong>{result === "Decrypted" ? "Verified plaintext" : "Original ciphertext"}</strong>
       <div className="message">{plaintext ?? row.ciphertext ?? "Unavailable in archive"}</div>
       {typeof row.ciphertext === "string" && <form className="message-key-form" onSubmit={tryKey}>

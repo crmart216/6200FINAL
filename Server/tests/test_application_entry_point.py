@@ -64,6 +64,7 @@ def test_docs_returns_html() -> None:
 
     assert response.status_code == 200
     assert response.headers["content-type"].split(";")[0] == "text/html"
+    assert "<title>6200 Foward-Secure Group Messaging - Swagger UI</title>" in response.text
 
 
 def test_openapi_exposes_title_and_paths() -> None:
@@ -71,7 +72,7 @@ def test_openapi_exposes_title_and_paths() -> None:
         response = client.get("/openapi.json")
 
     assert response.status_code == 200
-    assert response.json()["info"]["title"] == "6200 Group Chat API"
+    assert response.json()["info"]["title"] == "6200 Foward-Secure Group Messaging"
     assert isinstance(response.json()["paths"], dict)
 
 

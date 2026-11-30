@@ -308,6 +308,7 @@ it("bounds retained epochs and keeps an evicted selection explicitly unavailable
 
 it("opens /visual directly and links back to the transcript inspector", async () => {
   await act(async () => { render(<App/>); });
+  expect(screen.getByText("6200 Foward-Secure Group Messaging")).toBeTruthy();
   expect(screen.getByRole("heading", {name: "Live protocol view"})).toBeTruthy();
   expect(screen.getByRole("link", {name: "Transcript inspector"}).getAttribute("href")).toBe("/");
   expect(screen.getByRole("link", {name: "Live protocol view"}).getAttribute("aria-current")).toBe("page");

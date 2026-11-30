@@ -114,7 +114,7 @@ field appears when a send or successful receive supplies the bundle.
 Earlier events without a captured step show that real ratchet values are
 unavailable.
 
-Paste a capture into the transcript inspector and click **Inspect transcript**.
+Paste a capture into the transcript inspector and click **Inspect Encrypted Messages**.
 On a ciphertext row, paste the copied value in **Message key** and click
 **Try key**. A capture from the same epoch can authenticate the message even
 after the capturing client has consumed its generation. The row displays
@@ -163,10 +163,10 @@ the Tk capture button.
    both apply the rotation. In Bob’s chat, click **Copy demo capture**. The
    status should show cutoff #7. A stale-epoch message means Bob needs to sync.
 3. Send messages eight and nine in the new epoch. Paste the JSON in the
-   inspector and click **Inspect transcript**. Rows #1–#7 should show Before T,
+   inspector and click **Inspect Encrypted Messages**. Rows #1–#7 should show Before T,
    Authentication failed and the archived ciphertext. Rows #8–#9 should show
    After T, Decrypted and the exact text you sent. Click a row to focus its index.
-4. With the first capture still pasted, sync Bob and click **Inspect transcript**
+4. With the first capture still pasted, sync Bob and click **Inspect Encrypted Messages**
    again. The rows should match. Then copy a fresh capture from Bob at cutoff
    #9 and inspect it. Rows #8 and #9 now show ciphertext because Bob has
    consumed those message generations.

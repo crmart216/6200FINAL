@@ -17,7 +17,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(
     lifespan=lifespan,
-    title="6200 Group Chat API",
+    title="6200 Foward-Secure Group Messaging",
     description=(
         "Register peer WebSocket listeners, approve group invitations, "
         "publish group rosters, and archive encrypted messages. Use Authorize with "
