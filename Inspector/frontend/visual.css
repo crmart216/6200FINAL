@@ -93,8 +93,9 @@
 .visual-trace-grid, .visual-outputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .visual-trace-grid { margin-top: 14px; }
 .visual-trace-card { border: 1px solid var(--line); background: var(--field); border-radius: 12px; padding: 14px; }
-.visual-chip { display: inline-block; border: 1px solid #39675e; background: #173332; color: var(--mint);
-  padding: 2px 8px; margin: 7px 0; border-radius: 16px; font-size: .72rem; }
+.visual-message-key { margin-top: 12px; }
+.visual-message-key input { display: block; width: min(100%, 52ch); box-sizing: border-box; margin-top: 5px;
+  font-family: ui-monospace, monospace; }
 .visual-step { padding: 8px; border: 1px solid var(--line); border-radius: 8px; font-size: .78rem; color: var(--muted); }
 .visual-step code { display: block; color: var(--text); overflow-wrap: anywhere; padding-top: 3px; }
 .visual-step code + span { display: block; margin-top: 8px; }

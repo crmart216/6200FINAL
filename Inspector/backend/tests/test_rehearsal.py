@@ -72,7 +72,7 @@ def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.
                                                     headers={"X-Demo-Key": key}))
         inspector = Inspector(upstream)
         browser = stack.enter_context(TestClient(create_app(inspector), base_url="http://localhost"))
-        feed = ProtocolFeed(capture_message_keys=True)
+        feed = ProtocolFeed(capture_ratchet_steps=True)
         clients: list[ClientBackend] = []
         stores: list[ClientStateStore] = []
         for name in ("Alice", "Bob"):

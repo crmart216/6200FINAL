@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 from cryptography.exceptions import InvalidSignature
 
+from Security.models.group_models.group_state import SenderRatchet
 from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.models.key_models.protocols.application_message import ApplicationMessage
 from Security.models.key_models.protocols.commit import SignedCommit
@@ -13,7 +14,7 @@ from Security.services.group_services.key_services.key_package_service import (
     KeyPackageService, TrustedIdentity,
 )
 from Security.services.group_services.key_services.tree_key_service import TreeKeyService
-from Security.services.message_services.message_service import MessageService
+from Security.services.message_services.message_service import CapturedRatchetStep, MessageService, RatchetStep
 
 
 Chat = tuple[GroupService, MessageService, list[User], str]
@@ -65,6 +66,60 @@ def rotate(groups: GroupService, members: list[User], gid: str) -> SignedCommit:
         peer.groups[gid] = groups.apply_commit(managed(peer, gid), result.commit)
     alice.groups[gid] = result.state
     return result.commit
+
+
+def test_capture_records_the_verified_ratchet_step_once(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, messages, (alice, bob, charlie), gid = chat
+    sender, receiver, unobserved = (managed(peer, gid) for peer in (alice, bob, charlie))
+    leaf = sender.own_leaf_index
+    initial = messages.current_receive_chains(sender)[leaf]
+    assert initial is not None
+    steps: list[CapturedRatchetStep] = []
+    derived: list[RatchetStep] = []
+    advance = messages.advance_ratchet
+
+    def count_derivation(ratchet: SenderRatchet) -> RatchetStep:
+        step = advance(ratchet)
+        derived.append(step)
+        return step
+
+    monkeypatch.setattr(messages, "advance_ratchet", count_derivation)
+    packet = messages.encrypt(alice, sender, "Verified message", capture_step=steps.append)
+    assert len(derived) == len(steps) == 1
+    sent = steps[0]
+
+    # Sender metadata and AES authentication still pass with the wrong public signing key.
+    keys = list(receiver.member_signing_keys)
+    keys[leaf] = charlie.signing_key.public_key().public_bytes_raw()
+    with monkeypatch.context() as wrong_signer:
+        wrong_signer.setattr(receiver, "member_signing_keys", tuple(keys))
+        with pytest.raises(InvalidSignature):
+            _ = messages.decrypt_with_sender(receiver, packet, capture_step=steps.append)
+    assert receiver.epoch_message_count == 0
+    assert len(derived) == 2 and len(steps) == 1
+
+    assert messages.decrypt_with_sender(receiver, packet, capture_step=steps.append) == (leaf, "Verified message")
+    assert messages.decrypt(unobserved, packet) == "Verified message"
+    assert len(derived) == 4 and len(steps) == 2
+    captures_match = sent == steps[1]
+    assert captures_match
+    input_matches = sent.input_chain_secret == initial.chain_secret and sent.generation == initial.next_generation
+    assert input_matches
+    assert sent.generation == 0 and sent.next_generation == 1
+    key_matches = sent.message_key.key == derived[0].message_key
+    assert key_matches
+    secrets = sender.epoch_secrets
+    assert secrets is not None
+    assert messages.open_with_message_key(
+        packet, sender.transcript_hash, secrets.sender_data_secret, sender.require_active_signing_key, sent.message_key,
+    ) == "Verified message"
+    assert sender.get_sender_ratchet(leaf) is derived[0].next_ratchet
+    for state in (sender, receiver, unobserved):
+        chain = state.get_sender_ratchet(leaf)
+        assert chain is not None
+        output_matches = (chain.chain_secret, chain.next_generation) == (sent.next_chain_secret, sent.next_generation)
+        assert output_matches
+        assert state.epoch_message_count == 1
 
 
 def test_seven_messages_rotate_and_repeat(chat: Chat) -> None:

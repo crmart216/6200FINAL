@@ -22,6 +22,7 @@ from Client.tests.test_archive_chat import ChatRelay, joined
 from Client.tests.test_chat_live import wait_for_chat
 from Client.tests.test_protocol_ws import _connect, _database_dump, _request, _subscribe  # pyright: ignore[reportPrivateUsage]
 from Inspector.backend.capture import decode_message_key
+from Security.services.message_services.message_service import RatchetStep
 
 
 @contextmanager
@@ -69,14 +70,14 @@ def _no_event(socket: Connection) -> None:
         _ = socket.recv(timeout=0.15)
 
 
-@pytest.mark.parametrize("capture_keys", [False, True])
-def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capture_keys: bool) -> None:
+@pytest.mark.parametrize("capture_steps", [False, True])
+def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capture_steps: bool) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")
     body = "Private observer test payload"
     bob_db = tmp_path / "bob" / "client.sqlite"
-    alice_feed = ProtocolFeed(capture_message_keys=capture_keys)
-    bob_feed = ProtocolFeed(capture_message_keys=capture_keys)
+    alice_feed = ProtocolFeed(capture_ratchet_steps=capture_steps)
+    bob_feed = ProtocolFeed(capture_ratchet_steps=capture_steps)
     with (
         _worker(relay, "alice", alice_feed) as alice, _worker(relay, "bob", bob_feed) as bob,
         _observer(alice, alice_feed) as sender, _observer(bob, bob_feed) as receiver,
@@ -112,24 +113,32 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capt
         assert received["type"] == "message_received"
         assert received["stream_id"] == receiver_start["stream_id"] and received["sequence"] == 2
         shared = {"group_id", "message_id", "epoch", "sender_leaf", "generation", "transcript_index", "trace"}
-        if capture_keys:
+        if capture_steps:
             shared.add("demo_message_key")
             token = sent["demo_message_key"]
             assert isinstance(token, str)
             material = decode_message_key(token)
+            trace = cast(DerivationTrace, sent["trace"])
+            assert trace["kind"] == "real"
+            assert trace["input_chain"]["generation"] == 0 and trace["next_chain"]["generation"] == 1
+            assert len(trace["input_chain"]["value"]) == len(trace["next_chain"]["value"]) == 64
+            bundle_matches_trace = (
+                trace["message_key"] == material.key.hex() and trace["effective_nonce"] == material.nonce.hex()
+            )
+            assert bundle_matches_trace
             for db in (bob_db, tmp_path / "alice" / "client.sqlite"):
                 dump = "\n".join(_database_dump(db))
-                assert token not in dump and material.key.hex().upper() not in dump.upper()
+                capture_persisted = any(value in dump.lower() for value in (material.key.hex(), material.nonce.hex()))
+                capture_persisted |= token in dump
+                assert not capture_persisted
+        else:
+            assert sent["trace"] is received["trace"] is None
+            assert "demo_message_key" not in sent and "demo_message_key" not in received
         assert set(sent) == set(received) == shared | {"type", "version", "stream_id", "sequence"}
-        assert all(sent[key] == received[key] for key in shared)
-
-        trace = cast(DerivationTrace, sent["trace"])
-        assert set(trace) == {"kind", "input_chain", "message_key", "nonce", "next_chain"}
-        assert trace["kind"] == "synthetic"
-        assert set(trace["input_chain"]) == set(trace["next_chain"]) == {"generation", "value"}
-        assert trace["input_chain"]["generation"] == 0 and trace["next_chain"]["generation"] == 1
-        assert len(trace["message_key"]) == 32 and len(trace["nonce"]) == 24
-        assert body not in sent_text and body not in received_text
+        observations_match = all(sent[key] == received[key] for key in shared)
+        assert observations_match
+        no_message_body = body not in sent_text and body not in received_text
+        assert no_message_body
 
         _ = _chat(bob, ChatRequest(gid, "sync"), 1)
         _no_event(receiver)
@@ -139,7 +148,7 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capt
 def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: Path) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")
-    alice_feed, bob_feed = ProtocolFeed(), ProtocolFeed()
+    alice_feed, bob_feed = (ProtocolFeed(capture_ratchet_steps=True) for _ in range(2))
     with (
         _worker(relay, "alice", alice_feed) as alice, _worker(relay, "bob", bob_feed) as bob,
         _observer(alice, alice_feed) as sender, _observer(bob, bob_feed) as receiver,
@@ -156,7 +165,8 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
             )
             trace = cast(DerivationTrace, event["trace"])
             if previous_chain is not None:
-                assert trace["input_chain"] == previous_chain
+                consecutive_chains_match = trace["input_chain"] == previous_chain
+                assert consecutive_chains_match
             previous_chain = trace["next_chain"]
             ids.append(event["message_id"])
 
@@ -204,13 +214,13 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
 def test_archive_sync_confirms_a_pending_send_once_after_restart(tmp_path: Path) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay)
-    with relay.open("alice") as (alice, _):
+    with relay.open("alice", protocol_feed=ProtocolFeed(capture_ratchet_steps=True)) as (alice, _):
         relay.lose_response = True
         with pytest.raises(ApiTransportError):
             _ = alice.send_chat(gid, "saved before restart")
         pending, = alice.chat_history(gid)
 
-    feed = ProtocolFeed()
+    feed = ProtocolFeed(capture_ratchet_steps=True)
     with _worker(relay, "alice", feed) as alice_worker, _observer(alice_worker, feed) as observer:
         _ = _snapshot(observer, gid)
         _ = _chat(alice_worker, ChatRequest(gid, "sync"), 1)
@@ -218,6 +228,7 @@ def test_archive_sync_confirms_a_pending_send_once_after_restart(tmp_path: Path)
         assert (event["type"], event["message_id"], event["generation"], event["transcript_index"]) == (
             "message_sent", str(pending.id), 0, 1,
         )
+        assert event["trace"] is None and "demo_message_key" not in event
         _ = _chat(alice_worker, ChatRequest(gid, "retry", message_id=pending.id), 1)
         _ = _chat(alice_worker, ChatRequest(gid, "sync"), 1)
         _no_event(observer)
@@ -286,6 +297,7 @@ def test_disabled_chat_never_builds_event_payloads(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setattr("Client.chat_service.message_event", unexpected)
     monkeypatch.setattr("Client.membership_service.epoch_event", unexpected)
+    monkeypatch.setattr(RatchetStep, "capture", unexpected)
     with _worker(relay, "alice", None) as alice, _worker(relay, "bob", None) as bob:
         with listen_protocol(None, alice.request_protocol_snapshot) as port:
             assert port is None

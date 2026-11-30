@@ -101,8 +101,10 @@ const receiver = (name: string) => within(screen.getByRole("article", {name: `Re
 const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const unknown = {type: "error", code: "unknown_group", message: "No applied local state is available for that group."};
 
-const trace: NonNullable<Message["trace"]> = {kind: "synthetic", input_chain: {generation: 0, value: "initial-chain-sample"},
-  message_key: "matching-key-sample", nonce: "nonce-sample", next_chain: {generation: 1, value: "next-chain-sample"}};
+const trace: NonNullable<Message["trace"]> = {
+  kind: "real", input_chain: {generation: 0, value: "ac".repeat(32)},
+  message_key: "12".repeat(16), effective_nonce: "cd".repeat(12), next_chain: {generation: 1, value: "ef".repeat(32)},
+};
 
 function message(type: Message["type"], id = "message-id", epoch = 1) {
   return {type, epoch, group_id: "study", message_id: id, sender_leaf: 0, generation: 0, transcript_index: epoch, trace};
@@ -121,11 +123,10 @@ it("opens /visual directly and links back to the transcript inspector", async ()
   expect(screen.queryByLabelText("Demo capture JSON")).toBeNull();
 });
 
-it("copies the real key for the selected message when a sender or receiver supplies it", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", {clipboard: {writeText}});
+it("shows the complete selectable bundle for the selected message from the sender or a receiver", async () => {
   const {alice, bob} = await start();
-  act(() => alice.frame("alice", 2, message("message_sent", "one")));
+  act(() => alice.frame("alice", 2, {...message("message_sent", "one"), trace: null}));
+  expect(screen.getByText("Message key unavailable.")).toBeTruthy();
   expect(screen.queryByRole("button", {name: "Copy message key"})).toBeNull();
   const first = "v1." + btoa("1".repeat(28));
   const second = "v1." + btoa("2".repeat(28));
@@ -133,12 +134,31 @@ it("copies the real key for the selected message when a sender or receiver suppl
     bob.frame("bob", 2, {...message("message_received", "one"), demo_message_key: first});
     alice.frame("alice", 3, {...message("message_sent", "two"), transcript_index: 2, demo_message_key: second});
   });
-  await act(async () => { fireEvent.click(screen.getByRole("button", {name: "Copy message key"})); });
-  expect(writeText).toHaveBeenLastCalledWith(second);
+  const bundle = () => screen.getByRole<HTMLInputElement>("textbox", {name: "Message key"});
+  expect(bundle().value).toBe(second);
   const option = screen.getByRole("option", {name: "#1 · Epoch 1"}) as HTMLOptionElement;
   fireEvent.change(screen.getByLabelText("Message"), {target: {value: option.value}});
-  await act(async () => { fireEvent.click(screen.getByRole("button", {name: "Copy message key"})); });
-  expect(writeText).toHaveBeenLastCalledWith(first);
+  const input = bundle();
+  expect(input.readOnly).toBe(true);
+  input.focus();
+  input.select();
+  expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe(first);
+  expect(screen.queryByRole("button", {name: "Copy message key"})).toBeNull();
+});
+
+it("marks older and missing traces unavailable while advancing the public tree counter", async () => {
+  const {alice, bob} = await start();
+  const legacy = {kind: "synthetic", input_chain: {generation: 0, value: "legacy-chain"},
+    message_key: "legacy-key", nonce: "legacy-nonce", next_chain: {generation: 1, value: "legacy-next"}};
+  act(() => {
+    alice.frame("alice", 2, {...message("message_sent"), trace: legacy});
+    bob.frame("bob", 2, {...message("message_received"), trace: undefined});
+  });
+  expect(screen.getAllByText("Real ratchet values unavailable.")).toHaveLength(2);
+  expect(screen.queryByText("legacy-chain")).toBeNull();
+  expect(screen.queryByText("Synthetic values")).toBeNull();
+  const tree = within(screen.getByRole("region", {name: "Scrollable public ratchet tree"}));
+  expect(within(tree.getByRole("button", {name: /Alice.*Sending leaf/})).getByText("Next gen 1")).toBeTruthy();
 });
 
 it("subscribes by group, filters nonmembers, and keeps healthy sockets through polls", async () => {
@@ -213,26 +233,44 @@ it("correlates early receipts by identity and deduplicates replays without overw
   fetchDirectory.mockResolvedValueOnce(response(directory));
   const {alice, bob, edith, fred} = await start(["alice", "bob", "edith", "fred"]);
   act(() => {
-    fred.frame("fred", 2, {...message("message_received"), trace: {...trace, nonce: "fred-nonce"}});
-    edith.frame("edith", 2, {...message("message_received"), trace: {...trace, nonce: "edith-nonce"}});
+    fred.frame("fred", 2, {...message("message_received"), trace: {...trace, effective_nonce: "fa".repeat(12)}});
+    edith.frame("edith", 2, {...message("message_received"), trace: {...trace, effective_nonce: "ed".repeat(12)}});
   });
   const sender = within(screen.getByRole("article", {name: "Sender trace"}));
   expect(sender.getByText("Send event unavailable")).toBeTruthy();
   expect(receiver("Bob").getByText("Awaiting receipt")).toBeTruthy();
   act(() => {
     alice.frame("alice", 2, message("message_sent"));
-    bob.frame("bob", 2, {...message("message_received"), trace: {...trace, nonce: "bob-nonce"}});
+    bob.frame("bob", 2, {...message("message_received"), trace: {...trace, effective_nonce: "b0".repeat(12)}});
     fred.frame("fred", 2, message("message_received"));
     edith.frame("edith", 3, message("message_received"));
   });
   expect(sender.getByText("Input chain · Generation 0")).toBeTruthy();
-  expect(sender.getByText("Synthetic values")).toBeTruthy();
+  expect(sender.getByText(trace.input_chain.value)).toBeTruthy();
+  expect(sender.getByText("AES-GCM key")).toBeTruthy();
+  expect(sender.getByText(trace.message_key)).toBeTruthy();
+  expect(sender.getByText("Effective nonce")).toBeTruthy();
+  expect(sender.getByText(trace.effective_nonce)).toBeTruthy();
+  expect(sender.getByText("Next chain · Generation 1")).toBeTruthy();
+  expect(sender.getByText(trace.next_chain.value)).toBeTruthy();
+  expect(sender.queryByText("Synthetic values")).toBeNull();
   expect(receivers()).toHaveLength(3);
-  expect(receiver("Bob").getByText("bob-nonce")).toBeTruthy();
-  expect(receiver("Edith").getByText("edith-nonce")).toBeTruthy();
-  expect(receiver("Fred").getByText("fred-nonce")).toBeTruthy();
-  expect(screen.getAllByText("Synthetic message keys match.")).toHaveLength(3);
+  expect(receiver("Bob").getByText("b0".repeat(12))).toBeTruthy();
+  expect(receiver("Edith").getByText("ed".repeat(12))).toBeTruthy();
+  expect(receiver("Fred").getByText("fa".repeat(12))).toBeTruthy();
+  expect(screen.getAllByText("Message keys match.")).toHaveLength(3);
   expect(screen.getAllByText(/Edith received message/)).toHaveLength(1);
+  act(() => {
+    alice.frame("alice", 3, advance("alice", 2, ["alice", "bob", "edith"]));
+    alice.frame("alice", 4, message("message_sent", "next-epoch", 2));
+  });
+  expect(receivers()).toHaveLength(2);
+  const previous = screen.getByRole("option", {name: "#1 · Epoch 1"}) as HTMLOptionElement;
+  fireEvent.change(screen.getByLabelText("Message"), {target: {value: previous.value}});
+  expect(screen.getByText("Message #1 · Epoch 1 · Generation 0")).toBeTruthy();
+  expect(receiver("Bob").getByText("b0".repeat(12))).toBeTruthy();
+  expect(receiver("Edith").getByText("ed".repeat(12))).toBeTruthy();
+  expect(receiver("Fred").getByText("fa".repeat(12))).toBeTruthy();
 });
 
 it("updates local epochs and counters independently while preserving historical receiver lists", async () => {
@@ -274,7 +312,7 @@ it("marks missing historical rosters and fills in only from the matching epoch",
   act(() => bob.frame("bob", 2, message("message_received", "old", 0)));
   expect(screen.getByText("Roster unavailable for epoch 0. Showing observed receivers.")).toBeTruthy();
   expect(receivers()).toHaveLength(1);
-  expect(receiver("Bob").getByText("Synthetic values")).toBeTruthy();
+  expect(receiver("Bob").getByText(trace.input_chain.value)).toBeTruthy();
   act(() => alice.frame("alice", 2, advance("alice")));
   expect(screen.getByText("Roster unavailable for epoch 0. Showing observed receivers.")).toBeTruthy();
   const edith = open("edith");
@@ -300,7 +338,7 @@ it("matches feed identities to roster IDs even when directory aliases differ", a
   expect(receiver("Receiver Two").getByText("Awaiting receipt")).toBeTruthy();
   act(() => bob.frame("bob", 2, message("message_received")));
   expect(receivers()).toHaveLength(1);
-  expect(receiver("Receiver Two").getByText("Synthetic message keys match.")).toBeTruthy();
+  expect(receiver("Receiver Two").getByText("Message keys match.")).toBeTruthy();
 });
 
 it("retains expired snapshots as stale, reconnects with a fresh snapshot and rejects late frames", async () => {

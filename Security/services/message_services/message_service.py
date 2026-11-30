@@ -34,6 +34,12 @@ class RatchetStep:
     nonce: bytes
     next_ratchet: SenderRatchet
 
+    def capture(self, ratchet: SenderRatchet, effective_nonce: bytes) -> "CapturedRatchetStep":
+        return CapturedRatchetStep(
+            ratchet.chain_secret, ratchet.next_generation, MessageKey(self.message_key, effective_nonce),
+            self.next_ratchet.chain_secret, self.next_ratchet.next_generation,
+        )
+
 
 @dataclass(frozen=True, repr=False)
 class MessageKey:
@@ -41,6 +47,17 @@ class MessageKey:
 
     key: bytes
     nonce: bytes
+
+
+@dataclass(frozen=True, repr=False)
+class CapturedRatchetStep:
+    """An in-memory record of the exact ratchet inputs and outputs of a message."""
+
+    input_chain_secret: bytes
+    generation: int
+    message_key: MessageKey
+    next_chain_secret: bytes
+    next_generation: int
 
 
 """Protect application messages within a group epoch. Sending signs the text and
@@ -87,7 +104,7 @@ class MessageService:
 
     def encrypt(
         self, sender: User, state: GroupState, plaintext: str, *,
-        capture_key: Callable[[MessageKey], None] | None = None,
+        capture_step: Callable[[CapturedRatchetStep], None] | None = None,
     ) -> ApplicationMessage:
         """Sign and encrypt the sender’s plaintext using its group state, advance its local ratchet, and return an application message."""
         state, secrets = self._require_state(state)
@@ -124,8 +141,8 @@ class MessageService:
                 ciphertext=ciphertext,
             )
             state.set_sender_ratchet(leaf_index, step.next_ratchet)
-            if capture_key is not None:
-                capture_key(MessageKey(step.message_key, nonce))
+            if capture_step is not None:
+                capture_step(step.capture(ratchet, nonce))
             return message
 
     def decrypt(self, state: GroupState, message: ApplicationMessage) -> str:
@@ -133,7 +150,7 @@ class MessageService:
 
     def decrypt_with_sender(
         self, state: GroupState, message: ApplicationMessage, *,
-        capture_key: Callable[[MessageKey], None] | None = None,
+        capture_step: Callable[[CapturedRatchetStep], None] | None = None,
     ) -> tuple[int, str]:
         """Use the recipient’s group state to decrypt and verify the application message, advance the sender’s receive ratchet, and return decoded text."""
         state, secrets = self._require_state(state)
@@ -148,7 +165,7 @@ class MessageService:
 
         with _RATCHET_LOCK:
             leaf, plaintext, next_chain = self.open_envelope(
-                message, state.transcript_hash, secrets.sender_data_secret, sender, capture_key=capture_key,
+                message, state.transcript_hash, secrets.sender_data_secret, sender, capture_step=capture_step,
             )
             state.set_sender_ratchet(leaf, next_chain)
             return leaf, plaintext
@@ -156,7 +173,7 @@ class MessageService:
     def open_envelope(
         self, message: ApplicationMessage, transcript_hash: bytes, sender_data_secret: bytes,
         sender: Callable[[int], tuple[bytes, SenderRatchet]], *,
-        capture_key: Callable[[MessageKey], None] | None = None,
+        capture_step: Callable[[CapturedRatchetStep], None] | None = None,
     ) -> tuple[int, str, SenderRatchet]:
         """Authenticate one envelope, returning the next chain only after verification."""
         leaf, generation, guard, aad = self._open_sender_data(message, transcript_hash, sender_data_secret)
@@ -169,8 +186,8 @@ class MessageService:
         step = self.advance_ratchet(ratchet)
         nonce = self._nonce(step.nonce, guard)
         plaintext = self._open_payload(message, aad, public_key, step.message_key, nonce)
-        if capture_key is not None:
-            capture_key(MessageKey(step.message_key, nonce))
+        if capture_step is not None:
+            capture_step(step.capture(ratchet, nonce))
         return leaf, plaintext, step.next_ratchet
 
     def open_with_message_key(

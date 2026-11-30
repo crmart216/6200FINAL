@@ -74,7 +74,7 @@ def test_authenticated_independent_attempts(chat: Chat) -> None:
 def test_archived_message_key_uses_only_the_selected_row_and_epoch(tmp_path: Path) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")
-    feed = ProtocolFeed(capture_message_keys=True)
+    feed = ProtocolFeed(capture_ratchet_steps=True)
     with relay.open("alice", protocol_feed=feed) as (alice, _), relay.open("bob", demo_capture=True) as (bob, _):
         for generation in range(7):
             _ = alice.send_chat(gid, f"Message {generation}")
@@ -84,6 +84,9 @@ def test_archived_message_key_uses_only_the_selected_row_and_epoch(tmp_path: Pat
         assert frozen.leaves[0] is not None and frozen.leaves[0].next_generation == 7
         _ = alice.sync_chat(gid)
         _ = alice.send_chat(gid, "Next epoch")
+        _ = bob.sync_chat(gid)
+        next_epoch_capture = DemoCapture.model_validate_json(bob.capture_chat(gid)[0])
+        assert next_epoch_capture.metadata.applied_epoch == 2
     _, events = feed.after(0, gid)
     assert events is not None
     first = events[0]
@@ -131,6 +134,9 @@ def test_archived_message_key_uses_only_the_selected_row_and_epoch(tmp_path: Pat
             response = attempt(index, token)
             assert response.status_code == 200
             assert response.json() == {"result": result, "plaintext": None}
+        mismatched = attempt(1, token, next_epoch_capture.model_dump(mode="json"))
+        assert mismatched.status_code == 200
+        assert mismatched.json() == {"result": "Missing capture context", "plaintext": None}
 
         material = decode_message_key(token)
         wrong_nonce = bytes([material.nonce[0] ^ 1]) + material.nonce[1:]

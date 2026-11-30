@@ -2,31 +2,29 @@
 
 from collections import deque
 from dataclasses import dataclass
-from hashlib import sha256
 from itertools import islice, zip_longest
-from json import dumps
 from threading import Lock
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from Inspector.backend.capture import encode_message_key
-from Security.services.message_services.message_service import MessageKey
+from Security.services.message_services.message_service import CapturedRatchetStep
 
 from .models.membership import LeafRoster
 from .protocol_snapshot import ProtocolSnapshot, SnapshotNode
 
 
-class ChainSample(TypedDict):
+class ChainValue(TypedDict):
     generation: int
     value: str
 
 
 class DerivationTrace(TypedDict):
-    kind: Literal["synthetic"]
-    input_chain: ChainSample
+    kind: Literal["real"]
+    input_chain: ChainValue
     message_key: str
-    nonce: str
-    next_chain: ChainSample
+    effective_nonce: str
+    next_chain: ChainValue
 
 
 class MessageEvent(TypedDict):
@@ -60,33 +58,25 @@ class EpochEvent(TypedDict):
 type ProtocolEvent = MessageEvent | EpochEvent
 
 
-def _sample(label: str, group_id: str, epoch: int, leaf: int, generation: int,
-            message_id: str | None = None) -> str:
-    context = dumps(["6200 visualizer samples v1", label, group_id, epoch, leaf, generation, message_id],
-                    ensure_ascii=True, separators=(",", ":"))
-    return sha256(context.encode("ascii")).hexdigest()
-
-
 def message_event(
     kind: Literal["message_sent", "message_received"], group_id: str, message_id: UUID,
     epoch: int, leaf: int | None, generation: int | None, index: int | None,
-    material: MessageKey | None = None,
+    captured: CapturedRatchetStep | None = None,
 ) -> MessageEvent:
-    mid = str(message_id)
-    trace: DerivationTrace | None = None
-    if leaf is not None and generation is not None:
-        trace = {
-            "kind": "synthetic",
-            "input_chain": {"generation": generation, "value": _sample("chain", group_id, epoch, leaf, generation)},
-            "message_key": _sample("message_key", group_id, epoch, leaf, generation, mid)[:32],
-            "nonce": _sample("nonce", group_id, epoch, leaf, generation, mid)[:24],
-            "next_chain": {"generation": generation + 1,
-                           "value": _sample("chain", group_id, epoch, leaf, generation + 1)},
+    event: MessageEvent = {
+        "type": kind, "group_id": group_id, "message_id": str(message_id), "epoch": epoch,
+        "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": None,
+    }
+    if captured is not None:
+        event["generation"] = captured.generation
+        event["trace"] = {
+            "kind": "real",
+            "input_chain": {"generation": captured.generation, "value": captured.input_chain_secret.hex()},
+            "message_key": captured.message_key.key.hex(),
+            "effective_nonce": captured.message_key.nonce.hex(),
+            "next_chain": {"generation": captured.next_generation, "value": captured.next_chain_secret.hex()},
         }
-    event: MessageEvent = {"type": kind, "group_id": group_id, "message_id": mid, "epoch": epoch,
-                           "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": trace}
-    if material is not None:
-        event["demo_message_key"] = encode_message_key(material)
+        event["demo_message_key"] = encode_message_key(captured.message_key)
     return event
 
 
@@ -128,13 +118,13 @@ class SnapshotStart:
 class ProtocolFeed:
     """One client's bounded event ring. Network I/O never holds its lock."""
 
-    def __init__(self, capacity: int = 64, *, capture_message_keys: bool = False) -> None:
+    def __init__(self, capacity: int = 64, *, capture_ratchet_steps: bool = False) -> None:
         if capacity < 1:
             raise ValueError("Protocol feed capacity must be positive.")
         self._events: deque[ProtocolEvent] = deque(maxlen=capacity)
         self._cursor: int = 0
         self._lock: Lock = Lock()
-        self.capture_message_keys: bool = capture_message_keys
+        self.capture_ratchet_steps: bool = capture_ratchet_steps
 
     def publish(self, event: ProtocolEvent) -> None:
         with self._lock:

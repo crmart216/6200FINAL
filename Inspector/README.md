@@ -76,12 +76,17 @@ Each connection requests a fresh snapshot after a reconnect or stream gap.
 The feed starts at that snapshot and streams new events. The page keeps up to
 48 messages for the selected group and uses the roster from the message’s epoch
 when available. When the roster is missing, the receiver cards show the receipts
-observed so far. The key, nonce, and chain display values are synthetic.
+observed so far. Each available derivation card shows the real input and next
+chain secrets and generations, AES-GCM key, and effective nonce from that
+client's ratchet step. Receive cards show values after successful decryption
+and sender signature verification.
 
-In `/visual`, select an observed message and click **Copy message key**. The
-value is a `v1.` prefix followed by standard Base64 encoding of the 16-byte
-AES key and the 12-byte effective nonce. The copy button appears when the
-live feed has observed a successful send or receive with key capture enabled.
+In `/visual`, select an observed message, then select and copy the full value
+in the **Message key** field. It contains a `v1.` prefix followed by standard
+Base64 encoding of the 16-byte AES-GCM key and 12-byte effective nonce. The
+field appears when a send or successful receive supplies the bundle.
+Earlier events without a captured step show that real ratchet values are
+unavailable.
 
 Paste a capture into the transcript inspector and click **Inspect transcript**.
 On a ciphertext row, paste the copied value in **Message key** and click
@@ -135,8 +140,16 @@ the Tk capture button.
    inspector and click **Inspect transcript**. Rows #1–#7 should show Before T,
    Authentication failed and the archived ciphertext. Rows #8–#9 should show
    After T, Decrypted and the exact text you sent. Click a row to focus its index.
-4. Sync Bob and click **Inspect transcript** again with the same JSON. The rows
-   should match. Stop the foreground launcher with Ctrl+C.
+4. With the first capture still pasted, sync Bob and click **Inspect transcript**
+   again. The rows should match. Then copy a fresh capture from Bob at cutoff
+   #9 and inspect it. Rows #8 and #9 now show ciphertext because Bob has
+   consumed those message generations.
+5. In `/visual`, select message #8. Compare the input chain, generation,
+   key, effective nonce and next chain in Alice's and Bob's cards. Select and
+   copy the full **Message key** value. Paste it into **Message key** on
+   transcript row #8 and click **Try key**. Repeat on row #9 to check
+   **Authentication failed**, then row #7 to check **Missing capture context**.
+   Stop the foreground launcher with Ctrl+C.
 
 ## Interpreting the report
 

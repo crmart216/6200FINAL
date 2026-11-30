@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.models.user import User
-from Security.services.message_services.message_service import MessageKey, MessageService, MissingSenderGeneration
+from Security.services.message_services.message_service import CapturedRatchetStep, MessageService, MissingSenderGeneration
 
 from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
 from .chat import ArchiveEntry, ChatEntry, ChatSync
@@ -30,8 +30,8 @@ class ChatService:
         self._membership: MembershipService = membership
         self._messages: MessageService = MessageService()
         self._protocol_feed: ProtocolFeed | None = protocol_feed
-        self._pending_keys: OrderedDict[UUID, MessageKey] | None = (
-            OrderedDict() if protocol_feed is not None and protocol_feed.capture_message_keys else None
+        self._pending_steps: OrderedDict[UUID, CapturedRatchetStep] | None = (
+            OrderedDict() if protocol_feed is not None and protocol_feed.capture_ratchet_steps else None
         )
 
     def _load(
@@ -73,17 +73,17 @@ class ChatService:
             raise ValueError("Epoch rotation is required. Sync to publish or wait for the founder.")
         signer = User(identity.profile.id, identity.profile.display_name,
                       Ed25519PrivateKey.from_private_bytes(identity.signing_private_key))
-        captured: list[MessageKey] = []
+        captured: list[CapturedRatchetStep] = []
         packet = self._messages.encrypt(signer, state, body,
-                                        capture_key=captured.append if self._pending_keys is not None else None)
+                                        capture_step=captured.append if self._pending_steps is not None else None)
         entry = ChatEntry(uuid4(), packet, identity.profile.id, body, None, replaces)
         self._store.save_chat(entry, before, encode_state(state, roster))
-        if self._pending_keys is not None:
+        if self._pending_steps is not None:
             if replaces is not None:
-                _ = self._pending_keys.pop(replaces, None)
-            self._pending_keys[entry.id] = captured[0]
-            if len(self._pending_keys) > 64:
-                _ = self._pending_keys.popitem(last=False)
+                _ = self._pending_steps.pop(replaces, None)
+            self._pending_steps[entry.id] = captured[0]
+            if len(self._pending_steps) > 64:
+                _ = self._pending_steps.popitem(last=False)
         return self._upload(token, entry, state)
 
     def retry(self, identity: LocalIdentity, token: str, group_id: str, message_id: UUID) -> ChatEntry:
@@ -131,7 +131,7 @@ class ChatService:
             except (SqliteError, ValueError):
                 pass  # Record the receipt even if trace data is unavailable.
         confirmed = self._store.confirm_chat(entry, index)
-        material = self._pending_keys.pop(entry.id, None) if self._pending_keys is not None else None
+        captured = self._pending_steps.pop(entry.id, None) if self._pending_steps is not None else None
         if not confirmed or self._protocol_feed is None:
             return
         leaf, generation = None, None
@@ -139,7 +139,7 @@ class ChatService:
             leaf = state.own_leaf_index
             generation = self._used_generation(state, leaf)
         self._protocol_feed.publish(message_event(
-            "message_sent", entry.packet.group_id, entry.id, entry.packet.epoch, leaf, generation, index, material,
+            "message_sent", entry.packet.group_id, entry.id, entry.packet.epoch, leaf, generation, index, captured,
         ))
 
     @staticmethod
@@ -230,10 +230,10 @@ class ChatService:
                 if ref.epoch != state.epoch:
                     other_epoch.append(ref.id)
                     continue
-                captured: list[MessageKey] = []
+                captured: list[CapturedRatchetStep] = []
                 try:
                     leaf, body = self._messages.decrypt_with_sender(
-                        state, packet, capture_key=captured.append if self._pending_keys is not None else None,
+                        state, packet, capture_step=captured.append if self._pending_steps is not None else None,
                     )
                 except MissingSenderGeneration:
                     deferred.append(ref)

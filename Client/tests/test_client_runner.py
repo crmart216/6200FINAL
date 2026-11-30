@@ -66,7 +66,7 @@ def test_real_client_demo_wiring(
     assert worker.call_args.kwargs["protocol_feed"] is feed
     if demo:
         assert settings == ProtocolWsSettings(port=9876)
-        assert isinstance(feed, ProtocolFeed) and feed.capture_message_keys
+        assert isinstance(feed, ProtocolFeed) and feed.capture_ratchet_steps
         assert registration == ProtocolRegistration(
             "http://inspector/internal/protocol/register", "alice", "Alice", key,
         )

@@ -51,7 +51,7 @@ def _run_real(
 ) -> None:
     hints = SyncHints()
     demo = protocol_settings is not None
-    feed = ProtocolFeed(capture_message_keys=True) if demo else None
+    feed = ProtocolFeed(capture_ratchet_steps=True) if demo else None
     with listen(hints, bind_host, bind_port, path):
         worker = SignupWorker(
             lambda: _open_backend(server_url, websocket_url, data_dir, demo, feed),

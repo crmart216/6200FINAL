@@ -77,7 +77,7 @@ process environment.
 The socket accepts native observers and browser origins served from
 `localhost`, `127.0.0.1`, or `[::1]` over HTTP or HTTPS. It has no
 authentication or TLS, so a non-loopback bind makes snapshots and events,
-including captured message keys, available to reachable network clients.
+including captured ratchet values, available to reachable network clients.
 Closing the client also closes the listener and its observer connections.
 
 From the project root, run Alice in a shell with the deployment's `DEMO_KEY`
@@ -166,17 +166,16 @@ level, alongside the common frame fields.
 | `epoch` | Epoch that produced the message, including when a receipt arrives late. |
 | `sender_leaf`, `generation` | Zero-based sender leaf and the generation used, each `null` when unavailable. |
 | `transcript_index` | Archive position, or `null` if unavailable. |
-| `trace` | An object with `kind: "synthetic"`, `input_chain`, `message_key`, `nonce`, and `next_chain`, or `null` when the generation or leaf is unavailable. |
+| `trace` | An object with `kind: "real"`, `input_chain`, `message_key`, `effective_nonce`, and `next_chain`, or `null` when the captured step is unavailable. |
+| `demo_message_key` | Present with a real trace. The `v1.` bundle encodes the 16-byte AES-GCM key and the 12-byte effective nonce. |
 
-Each chain object contains `generation` and `value`. The input uses
-generation g and the next chain uses g+1. All display values are labeled
-synthetic by the trace's `kind` field. The samples use SHA-256 hex based
-on the group ID, epoch, sender leaf, generation, and output label, with
-the message ID also used for key and nonce samples. The two clients
-produce matching samples, and a sender's next chain matches the input
-chain for its next message in the same epoch. No raw key, nonce, chain
-secret, credential, or plaintext is included. If an outgoing retry's
-saved ratchet has been retired, its trace can be unavailable.
+Each chain object contains `generation` and a hex-encoded `value`. The
+input uses generation g and the output uses g+1. The AES-GCM key and
+effective nonce are hex-encoded separately. The feed carries the actual
+values used by the operation when `ENABLE_DEMO=true` and keeps the captured
+trace only in memory. A send recovered after restart can have a null trace
+because its captured step is gone. Earlier synthetic frames display as
+unavailable in the Inspector.
 
 `message_sent` follows the first saved archive receipt, including a
 receipt recovered by retry or sync. `message_received` follows the

@@ -6,11 +6,12 @@ export type TreeNode = {
 };
 export type Snapshot = {client: Identity; group: Identity; epoch: number; root_id: number | null; nodes: TreeNode[]};
 type Chain = {generation: number; value: string};
-export type Trace = {kind: "synthetic"; input_chain: Chain; next_chain: Chain; message_key: string; nonce: string};
+export type Trace = {input_chain: Chain; next_chain: Chain; message_key: string}
+  & ({kind: "real"; effective_nonce: string} | {kind: "synthetic"; nonce: string});
 type Envelope = {version: 1; stream_id: string; sequence: number};
 export type Message = Envelope & {
   type: "message_sent" | "message_received"; group_id: string; message_id: string; epoch: number;
-  sender_leaf: number | null; generation: number | null; transcript_index: number | null; trace: Trace | null;
+  sender_leaf: number | null; generation: number | null; transcript_index: number | null; trace?: Trace | null;
   demo_message_key?: string;
 };
 type Epoch = Envelope & {
@@ -35,8 +36,8 @@ const node = (v: unknown) => record(v) && counter(v.id) && numberOrNull(v.parent
 const snapshot = (v: unknown): v is Snapshot => record(v) && identity(v.client) && identity(v.group)
   && counter(v.epoch) && numberOrNull(v.root_id) && Array.isArray(v.nodes) && v.nodes.every(node);
 const chain = (v: unknown) => record(v) && counter(v.generation) && string(v.value);
-const trace = (v: unknown) => record(v) && v.kind === "synthetic" && chain(v.input_chain) && chain(v.next_chain)
-  && string(v.message_key) && string(v.nonce);
+const trace = (v: unknown) => record(v) && chain(v.input_chain) && chain(v.next_chain) && string(v.message_key)
+  && ((v.kind === "real" && string(v.effective_nonce)) || (v.kind === "synthetic" && string(v.nonce)));
 
 export function parseFrame(data: unknown): Frame | null {
   if (!string(data)) return null;
@@ -60,7 +61,7 @@ export function parseFrame(data: unknown): Frame | null {
       return string(frame.group_id) && string(frame.message_id) && counter(frame.epoch)
         && numberOrNull(frame.sender_leaf) && numberOrNull(frame.generation) && numberOrNull(frame.transcript_index)
         && (frame.demo_message_key === undefined || string(frame.demo_message_key))
-        && (frame.trace === null || trace(frame.trace)) ? frame as Frame : null;
+        && (frame.trace === undefined || frame.trace === null || trace(frame.trace)) ? frame as Frame : null;
     default:
       return null;
   }

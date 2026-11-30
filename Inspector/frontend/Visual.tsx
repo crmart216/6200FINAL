@@ -92,19 +92,18 @@ function TraceCard({side, name, observation, status, comparison}: {
   const trace = observation?.frame.trace;
   return <article className="visual-trace-card" aria-label={side + " trace" + (side === "Receiver" && name ? ` · ${name}` : "")}>
     <h3>{side}{name && ` · ${name}`}</h3>
-    {!observation ? <p>{status}</p> : trace ? <>
-      <span className="visual-chip">Synthetic values</span>
+    {!observation ? <p>{status}</p> : trace?.kind === "real" ? <>
       <div className="visual-step"><span>Input chain · Generation {trace.input_chain.generation}</span>
         <code>{trace.input_chain.value}</code></div>
       <div className="visual-step-arrow">↓ Ratchet step</div>
       <div className="visual-outputs">
-        <div className="visual-step"><span>Message key</span><code>{trace.message_key}</code>
-          <span>Nonce</span><code>{trace.nonce}</code></div>
+        <div className="visual-step"><span>AES-GCM key</span><code>{trace.message_key}</code>
+          <span>Effective nonce</span><code>{trace.effective_nonce}</code></div>
         <div className="visual-step"><span>Next chain · Generation {trace.next_chain.generation}</span>
           <code>{trace.next_chain.value}</code></div>
       </div>
       {comparison && <p className="visual-trace-match">{comparison}</p>}
-    </> : <p>Derivation trace unavailable.</p>}
+    </> : <p>Real ratchet values unavailable.</p>}
   </article>;
 }
 
@@ -118,22 +117,9 @@ function receiptStatus(peers: Peer[], member: string, epoch: number) {
   return "Receipt status unknown";
 }
 
-function CopyMessageKey({value}: {value: string}) {
-  const [status, setStatus] = useState("");
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setStatus("Message key copied.");
-    } catch {
-      setStatus("Could not copy the message key.");
-    }
-  }
-
-  return <div>
-    <button onClick={copy}>Copy message key</button>
-    {status && <span role="status"> {status}</span>}
-  </div>;
+function observedKey(observation?: ObservedMessage) {
+  const trace = observation?.frame.trace;
+  return trace?.kind === "real" ? trace.message_key : undefined;
 }
 
 function MessageCards({message, peers, names}: {message: MessageTrace; peers: Peer[]; names: Map<string, string>}) {
@@ -143,12 +129,14 @@ function MessageCards({message, peers, names}: {message: MessageTrace; peers: Pe
   const eligible = roster && sender !== undefined;
   const receivers = new Set(eligible ? roster.values() : receipts.keys());
   if (sender !== undefined) receivers.delete(sender);
-  const senderKey = sent?.frame.trace?.message_key;
+  const senderKey = observedKey(sent);
   const demoKey = sent?.frame.demo_message_key
     ?? [...receipts.values()].find(item => item.frame.demo_message_key)?.frame.demo_message_key;
 
   return <>
-    {demoKey && <CopyMessageKey key={message.key} value={demoKey}/>}
+    {demoKey ? <label className="visual-message-key">Message key
+      <input type="text" value={demoKey} readOnly spellCheck={false} autoComplete="off"/>
+    </label> : <p>Message key unavailable.</p>}
     {!roster && <p>Roster unavailable for epoch {frame.epoch}. Showing observed receivers.</p>}
     {roster && !eligible && <p>Sender identity unavailable for this message. Showing observed receivers.</p>}
     <div className="visual-trace-grid">
@@ -156,9 +144,9 @@ function MessageCards({message, peers, names}: {message: MessageTrace; peers: Pe
         observation={sent} status="Send event unavailable"/>
       {[...receivers].map(member => {
         const receipt = receipts.get(member);
-        const receiverKey = receipt?.frame.trace?.message_key;
+        const receiverKey = observedKey(receipt);
         const comparison = senderKey !== undefined && receiverKey !== undefined
-          ? senderKey === receiverKey ? "Synthetic message keys match." : "Synthetic message keys differ."
+          ? senderKey === receiverKey ? "Message keys match." : "Message keys differ."
           : undefined;
         return <TraceCard key={member} side="Receiver" name={receipt?.client.display_name ?? names.get(member) ?? member}
           observation={receipt} status={receiptStatus(peers, member, frame.epoch)} comparison={comparison}/>;
