@@ -1,23 +1,23 @@
+x-demo-env: &demo-env
+  ENABLE_DEMO: ${ENABLE_DEMO-false}
+  DEMO_KEY: ${DEMO_KEY:-}
+
 x-server: &server
   build:
     context: .
     dockerfile: Server/Dockerfile
   image: ${COMPOSE_PROJECT_NAME:-chat6200}-server:local
   environment:
+    <<: *demo-env
     SERVER_DATABASE_URL: postgresql+psycopg://chat_demo_app:${CHAT_APP_PASSWORD:?Set a URL-safe application password}@db:5432/chat_demo
     SERVER_DEMO_IDENTITIES: ${SERVER_DEMO_IDENTITIES:-[]}
-    SERVER_INSPECTOR_ENABLED: ${SERVER_INSPECTOR_ENABLED:-false}
-    SERVER_INSPECTOR_KEY: ${SERVER_INSPECTOR_KEY:-}
     SERVER_PUBLIC_SIGNUP_ENABLED: ${SERVER_PUBLIC_SIGNUP_ENABLED:-false}
 
 x-client-env: &client-env
-  DEMO_CAPTURE_ENABLED: ${DEMO_CAPTURE_ENABLED:-false}
-  DEMO_PROTOCOL_WS_ENABLED: ${DEMO_PROTOCOL_WS_ENABLED:-false}
-  DEMO_MESSAGE_KEYS_ENABLED: ${DEMO_MESSAGE_KEYS_ENABLED:-false}
+  <<: *demo-env
   DEMO_PROTOCOL_WS_BIND_HOST: 0.0.0.0
   DEMO_PROTOCOL_WS_BIND_PORT: "8767"
   DEMO_PROTOCOL_REGISTRATION_URL: http://inspector-backend:8766/internal/protocol/register
-  DEMO_PROTOCOL_REGISTRATION_KEY: ${DEMO_PROTOCOL_REGISTRATION_KEY:-}
   DISPLAY: ${DISPLAY:-}
   XAUTHORITY: /run/demo.Xauthority
 
@@ -128,11 +128,10 @@ services:
       dockerfile: Inspector/backend/Dockerfile
     image: ${COMPOSE_PROJECT_NAME:-chat6200}-inspector-backend:local
     environment:
+      <<: *demo-env
       INSPECTOR_SERVER_URL: http://api:8000
-      DEMO_PROTOCOL_REGISTRATION_KEY: ${DEMO_PROTOCOL_REGISTRATION_KEY:-}
       INSPECTOR_PROTOCOL_UPSTREAMS: >-
         {"alice":"ws://alice:8767/","bob":"ws://bob:8767/","edith":"ws://edith:8767/","fred":"ws://fred:8767/","greg":"ws://greg:8767/"}
-      SERVER_INSPECTOR_KEY: ${SERVER_INSPECTOR_KEY:-}
     depends_on:
       api:
         condition: service_healthy

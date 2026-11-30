@@ -17,10 +17,9 @@ class ProtocolRegistration:
     interval: float = 5.0
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], display_name: str | None) -> "ProtocolRegistration | None":
+    def from_env(cls, env: Mapping[str, str], display_name: str | None, key: str) -> "ProtocolRegistration | None":
         url = env.get("DEMO_PROTOCOL_REGISTRATION_URL")
         alias = env.get("DEMO_PROTOCOL_CLIENT_ALIAS")
-        key = env.get("DEMO_PROTOCOL_REGISTRATION_KEY")
         if url and alias and key and display_name:
             return cls(url, alias, display_name, key)
         return None

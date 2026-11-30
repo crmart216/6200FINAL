@@ -14,6 +14,8 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from demo_config import get_demo_key
+
 from .capture import DemoCapture, decode_message_key
 from .contracts import DemoGroup, InspectionResponse, MessageKeyRequest, MessageKeyResult
 from .inspection import ArchiveEntry, inspect, try_message_key
@@ -130,10 +132,12 @@ def create_app(inspector: Inspector, directory: ProtocolDirectory | None = None)
 
 
 def main() -> None:
-    upstreams = TypeAdapter(dict[str, str]).validate_json(environ.get("INSPECTOR_PROTOCOL_UPSTREAMS", "{}"))
-    directory = ProtocolDirectory(upstreams, environ.get("DEMO_PROTOCOL_REGISTRATION_KEY", ""))
-    key = environ.get("SERVER_INSPECTOR_KEY")
+    key = get_demo_key(environ)
+    directory = None
+    if key is not None:
+        upstreams = TypeAdapter(dict[str, str]).validate_json(environ.get("INSPECTOR_PROTOCOL_UPSTREAMS", "{}"))
+        directory = ProtocolDirectory(upstreams, key)
     with httpx.Client(base_url=environ.get("INSPECTOR_SERVER_URL", "http://api:8000"),
-                      headers={"X-Demo-Key": key or ""}, trust_env=False) as upstream:
+                      headers={"X-Demo-Key": key} if key is not None else None, trust_env=False) as upstream:
         uvicorn.run(create_app(Inspector(upstream), directory), host="0.0.0.0", port=8766,
                     access_log=False, proxy_headers=False, ws_max_size=1024)

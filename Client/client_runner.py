@@ -8,6 +8,8 @@ from os import environ
 from pathlib import Path
 from typing import Literal
 
+from demo_config import get_demo_key
+
 from .api_client import ApiClient
 from .chat_live import SyncHints, listen, peer_address
 from .client_backend import ClientBackend
@@ -45,13 +47,11 @@ def _run_real(
     root: tk.Tk, server_url: str, websocket_url: str, data_dir: Path,
     bind_host: str, bind_port: int, path: str, display_name: str | None,
     protocol_settings: ProtocolWsSettings | None,
+    registration: ProtocolRegistration | None,
 ) -> None:
     hints = SyncHints()
-    demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
-    feed = ProtocolFeed(capture_message_keys=(
-        environ.get("DEMO_MESSAGE_KEYS_ENABLED", "").lower() == "true"
-    )) if protocol_settings is not None else None
-    registration = ProtocolRegistration.from_env(environ, display_name) if feed is not None else None
+    demo = protocol_settings is not None
+    feed = ProtocolFeed(capture_message_keys=True) if demo else None
     with listen(hints, bind_host, bind_port, path):
         worker = SignupWorker(
             lambda: _open_backend(server_url, websocket_url, data_dir, demo, feed),
@@ -86,14 +86,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--mode real requires --server-url, --websocket-url, and --data-dir")
     try:
         advertised_port, path = peer_address(args.websocket_url)
-        protocol_settings = ProtocolWsSettings.from_env(environ)
+        key = get_demo_key(environ)
+        protocol_settings = ProtocolWsSettings.from_env(environ) if key is not None else None
+        registration = (
+            ProtocolRegistration.from_env(environ, args.display_name, key) if key is not None else None
+        )
     except ValueError as error:
         parser.error(str(error))
     bind_port = args.websocket_bind_port if args.websocket_bind_port is not None else advertised_port
     if not 1 <= bind_port <= 65535:
         parser.error("--websocket-bind-port must be between 1 and 65535")
     _run_real(tk.Tk(), args.server_url, args.websocket_url, args.data_dir,
-              args.websocket_bind_host, bind_port, path, args.display_name, protocol_settings)
+              args.websocket_bind_host, bind_port, path, args.display_name, protocol_settings, registration)
 
 
 if __name__ == "__main__":

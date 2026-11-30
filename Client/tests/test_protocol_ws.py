@@ -27,26 +27,22 @@ from Client.signup_frontend import SignupWorker
 from Client.tests.test_archive_chat import ChatRelay, joined
 
 
-@pytest.mark.parametrize("env", [{}, {"DEMO_PROTOCOL_WS_ENABLED": "false", "DEMO_PROTOCOL_WS_BIND_PORT": "bad"}])
-def test_protocol_disabled_by_default(env: dict[str, str]) -> None:
+def test_protocol_listener_is_disabled_without_settings() -> None:
     def unexpected_read(group_id: str) -> Future[SnapshotStart | None]:
         raise AssertionError(group_id)
 
-    settings = ProtocolWsSettings.from_env(env)
-    assert settings is None
-    with listen_protocol(settings, unexpected_read) as port:
+    with listen_protocol(None, unexpected_read) as port:
         assert port is None
 
 
 def test_enabled_protocol_bind_settings() -> None:
-    enabled = {"DEMO_PROTOCOL_WS_ENABLED": "true"}
-    assert ProtocolWsSettings.from_env(enabled) == ProtocolWsSettings("127.0.0.1", 8767)
+    assert ProtocolWsSettings.from_env({}) == ProtocolWsSettings("127.0.0.1", 8767)
     assert ProtocolWsSettings.from_env({
-        **enabled, "DEMO_PROTOCOL_WS_BIND_HOST": "::1", "DEMO_PROTOCOL_WS_BIND_PORT": "9001",
+        "DEMO_PROTOCOL_WS_BIND_HOST": "::1", "DEMO_PROTOCOL_WS_BIND_PORT": "9001",
     }) == ProtocolWsSettings("::1", 9001)
     for port in ("x", "0", "65536"):
         with pytest.raises(ValueError, match="DEMO_PROTOCOL_WS_BIND_PORT"):
-            _ = ProtocolWsSettings.from_env({**enabled, "DEMO_PROTOCOL_WS_BIND_PORT": port})
+            _ = ProtocolWsSettings.from_env({"DEMO_PROTOCOL_WS_BIND_PORT": port})
 
 
 @contextmanager

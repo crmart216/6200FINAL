@@ -1,8 +1,22 @@
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from os import environ
+
 from fastapi import FastAPI
+
+from demo_config import get_demo_key
 
 from .routes.router import router
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    _ = get_demo_key(environ)
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="6200 Group Chat API",
     description=(
         "Register peer WebSocket listeners, approve group invitations, "

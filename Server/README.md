@@ -3,6 +3,12 @@
 Run the commands from the project root with Docker Compose v2. The API publishes
 port 8000. PostgreSQL stays on the Compose network at `db:5432`.
 
+Inspector reads are disabled by default. For an isolated demo, set
+`ENABLE_DEMO=true` and a nonblank `DEMO_KEY` in the local `.env` for Compose,
+or export both variables in the API process environment when running Uvicorn
+directly. The same settings enable the client demo features and provide the
+protocol registration credential. See the [Inspector launch guide](../Inspector/README.md).
+
 ## Configure and deploy
 
 Copy `.env.example` to `.env` for a fresh installation. Generate separate

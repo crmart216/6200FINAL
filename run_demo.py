@@ -22,6 +22,7 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Literal, TypeAlias, TypeGuard, cast
 
+from demo_config import get_demo_key
 
 Environment: TypeAlias = Mapping[str, str]
 DisplayMode: TypeAlias = Literal["native", "browser"]
@@ -328,6 +329,9 @@ def compose_config(command: Sequence[str], env: Environment, mode: DisplayMode) 
     missing.difference_update(services)
     if missing:
         raise StartupError(f"Compose is missing demo services: {', '.join(sorted(missing))}.")
+    api_env = json_object(json_object(services["api"]).get("environment"))
+    _ = get_demo_key({key: value for key, value in api_env.items()
+                      if isinstance(key, str) and isinstance(value, str)})
     if mode == "browser":
         for name in CLIENTS:
             client = json_object(services[name])

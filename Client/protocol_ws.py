@@ -30,9 +30,7 @@ class ProtocolWsSettings:
     port: int = 8767
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "ProtocolWsSettings | None":
-        if env.get("DEMO_PROTOCOL_WS_ENABLED", "false").strip().lower() != "true":
-            return None
+    def from_env(cls, env: Mapping[str, str]) -> "ProtocolWsSettings":
         defaults = cls()
         host = env.get("DEMO_PROTOCOL_WS_BIND_HOST", defaults.host).strip()
         raw_port = env.get("DEMO_PROTOCOL_WS_BIND_PORT", str(defaults.port)).strip()

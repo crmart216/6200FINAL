@@ -2,6 +2,7 @@
 !Server/
 !Server/*.py
 !requirements.txt
+!demo_config.py
 !Client/
 !Client/**/
 !Client/**/*.py

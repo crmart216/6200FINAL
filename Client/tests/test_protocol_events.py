@@ -286,10 +286,8 @@ def test_disabled_chat_never_builds_event_payloads(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setattr("Client.chat_service.message_event", unexpected)
     monkeypatch.setattr("Client.membership_service.epoch_event", unexpected)
-    settings = ProtocolWsSettings.from_env({})
-    assert settings is None
     with _worker(relay, "alice", None) as alice, _worker(relay, "bob", None) as bob:
-        with listen_protocol(settings, alice.request_protocol_snapshot) as port:
+        with listen_protocol(None, alice.request_protocol_snapshot) as port:
             assert port is None
             for count in range(1, 8):
                 result = _chat(alice, ChatRequest(gid, "send", "chat still works"), count)

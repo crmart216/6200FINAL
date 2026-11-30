@@ -55,8 +55,8 @@ def capture_with_button(group_id: str, open_backend: Callable[[], AbstractContex
 @pytest.mark.parametrize("engine", ["postgres"], indirect=True)
 def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     key = token_urlsafe()
-    monkeypatch.setenv("SERVER_INSPECTOR_ENABLED", "true")
-    monkeypatch.setenv("SERVER_INSPECTOR_KEY", key)
+    monkeypatch.setenv("ENABLE_DEMO", "TRUE")
+    monkeypatch.setenv("DEMO_KEY", key)
     demo_reads: list[tuple[str, str]] = []
 
     def forward(request: httpx.Request) -> httpx.Response:

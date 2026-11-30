@@ -66,8 +66,6 @@ class Settings(BaseSettings):
 
     database_url: SecretStr
     demo_identities: tuple[DemoIdentity, ...] = ()
-    inspector_enabled: bool = False
-    inspector_key: SecretStr | None = None
     public_signup_enabled: bool = False
 
     @field_validator("database_url")

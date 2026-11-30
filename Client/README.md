@@ -69,26 +69,33 @@ process environment.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DEMO_PROTOCOL_WS_ENABLED` | `false` | Set to `true` to start the listener with the real client. Case and surrounding whitespace are ignored. |
+| `ENABLE_DEMO` | `false` | Set to `true` to enable the listener, demo capture, and real message-key capture. Case and surrounding whitespace are ignored. |
+| `DEMO_KEY` | Empty | Required when the demo is enabled. Use the same key as the API and Inspector backend. |
 | `DEMO_PROTOCOL_WS_BIND_HOST` | `127.0.0.1` | Listener bind host. Use loopback for local observation. |
 | `DEMO_PROTOCOL_WS_BIND_PORT` | `8767` | Listener bind port, from 1 through 65535. Give each client a distinct port on the same host. |
 
 The socket accepts native observers and browser origins served from
 `localhost`, `127.0.0.1`, or `[::1]` over HTTP or HTTPS. It has no
-authentication or TLS, so a non-loopback bind makes the snapshot metadata
-available to reachable network clients. Closing the client also closes
-the listener and its observer connections.
+authentication or TLS, so a non-loopback bind makes snapshots and events,
+including captured message keys, available to reachable network clients.
+Closing the client also closes the listener and its observer connections.
 
-For example, run Alice from the project root.
+From the project root, run Alice in a shell with the deployment's `DEMO_KEY`
+already exported.
 
 ```sh
-env DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_HOST=127.0.0.1 DEMO_PROTOCOL_WS_BIND_PORT=8767 \
+env ENABLE_DEMO=true DEMO_PROTOCOL_WS_BIND_HOST=127.0.0.1 DEMO_PROTOCOL_WS_BIND_PORT=8767 \
   python -m Client.client_runner --mode real --server-url http://127.0.0.1:8000 \
   --websocket-url ws://127.0.0.1:8765/chat --data-dir ./client-data/step4c-alice
 ```
 
 To observe Bob at the same time, use his existing launch arguments above
-and set `DEMO_PROTOCOL_WS_ENABLED=true DEMO_PROTOCOL_WS_BIND_PORT=8768`.
+and set `ENABLE_DEMO=true DEMO_PROTOCOL_WS_BIND_PORT=8768`.
+
+To advertise a direct-run client in the Inspector's `/visual` view, also pass
+`--display-name` and set `DEMO_PROTOCOL_CLIENT_ALIAS` to an alias configured on
+the Inspector backend. Set `DEMO_PROTOCOL_REGISTRATION_URL` to that backend's
+registration endpoint, such as `http://127.0.0.1:8766/internal/protocol/register`.
 
 ### Version 1 frames
 

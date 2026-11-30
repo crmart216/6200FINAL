@@ -1,14 +1,18 @@
 from collections.abc import Generator
 from threading import Thread
 from typing import cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+from fastapi import FastAPI
 from starlette.testclient import WebSocketDenialResponse
 from websockets.sync.server import ServerConnection, serve
 
 from Inspector.backend.protocol_directory import ProtocolDirectory
+from Inspector.backend import service
 from Inspector.backend.service import Inspector, create_app
 
 REGISTER = "/internal/protocol/register"
@@ -36,6 +40,48 @@ def test_registration_requires_credential_and_configured_alias(archive: Inspecto
         assert browser.get(CLIENTS).json() == []
     with TestClient(create_app(archive), base_url="http://localhost") as disabled:
         assert disabled.post(REGISTER, json=ALICE, headers=AUTH).status_code == 403
+
+
+@pytest.mark.parametrize("switch", [None, " FaLsE ", " TRUE "])
+def test_registration_uses_the_demo_switch_and_key(monkeypatch: pytest.MonkeyPatch, switch: str | None) -> None:
+    monkeypatch.setenv("DEMO_KEY", KEY)
+    monkeypatch.setenv("DEMO_PROTOCOL_REGISTRATION_KEY", "ignored-legacy-key")
+    monkeypatch.setenv("INSPECTOR_PROTOCOL_UPSTREAMS", '{"alice":"ws://alice:8767/"}')
+    if switch is None:
+        monkeypatch.delenv("ENABLE_DEMO", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_DEMO", switch)
+    launch = Mock()
+    monkeypatch.setattr(uvicorn, "run", launch)
+    service.main()
+
+    assert launch.call_args is not None
+    app = cast(object, launch.call_args.args[0])
+    assert isinstance(app, FastAPI)
+    with TestClient(app, base_url="http://localhost") as browser:
+        for headers in ({}, {"X-Demo-Registration-Key": "ignored-legacy-key"}):
+            assert browser.post(REGISTER, json=ALICE, headers=headers).status_code == 403
+        if switch == " TRUE ":
+            assert browser.post(REGISTER, json={**ALICE, "alias": "other"}, headers=AUTH).status_code == 404
+            assert browser.post(REGISTER, json=ALICE, headers=AUTH).status_code == 204
+            assert browser.get(CLIENTS).json() == [{**ALICE, "websocket_path": "/inspector/protocol/feed/alice"}]
+        else:
+            assert browser.post(REGISTER, json=ALICE, headers=AUTH).status_code == 403
+            assert browser.get(CLIENTS).json() == []
+
+
+@pytest.mark.parametrize("key", [None, " \t "])
+def test_inspector_rejects_blank_demo_key(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
+    monkeypatch.setenv("ENABLE_DEMO", "TRUE")
+    if key is None:
+        monkeypatch.delenv("DEMO_KEY", raising=False)
+    else:
+        monkeypatch.setenv("DEMO_KEY", key)
+    launch = Mock()
+    monkeypatch.setattr(uvicorn, "run", launch)
+    with pytest.raises(ValueError, match="DEMO_KEY must be nonblank"):
+        service.main()
+    launch.assert_not_called()
 
 
 def test_renewal_extends_one_lease_and_public_list_expires_it(archive: Inspector) -> None:

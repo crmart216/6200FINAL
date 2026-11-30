@@ -1,10 +1,11 @@
 # Local transcript inspector
 
 Use a fresh, throwaway deployment. Enabling demo archive reads makes all groups
-in that deployment available to the local inspector. Each client with
-`DEMO_CAPTURE_ENABLED=true` can copy a capture from its active group. The JSON
-contains decryption material. Keep it out of files, logs, Git and clipboard
-history. Clear the clipboard and close the inspector tab after the demo.
+in that deployment available to the local inspector. With `ENABLE_DEMO=true`,
+clients can copy a capture from their active group, serve the live protocol
+feed, and capture individual message keys. The JSON contains decryption
+material. Keep it out of files, logs, Git and clipboard history. Clear the
+clipboard and close the inspector tab after the demo.
 
 ## Launch on CachyOS
 
@@ -18,28 +19,29 @@ test -f .env || cp .env.example .env
 export COMPOSE_PROJECT_NAME="capture-demo-$(date +%s)"
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export CHAT_APP_PASSWORD="$(openssl rand -hex 24)"
-export SERVER_INSPECTOR_KEY="$(openssl rand -hex 32)"
-export SERVER_INSPECTOR_ENABLED=true DEMO_CAPTURE_ENABLED=true
+export ENABLE_DEMO=true
+export DEMO_KEY="$(openssl rand -hex 32)"
 python run_demo.py --mode native
 ```
 
 In a second terminal, open the inspector with `xdg-open http://127.0.0.1:8766/`.
-The web container serves React and proxies requests to the backend. Only the
-backend and chat API receive the archive key. Clients read the transcript index
-and active epoch with their ordinary membership credentials. Capture also works
-with both inspector containers stopped.
+The web container serves React and proxies requests to the backend. Compose
+passes the same key to the API, Inspector backend, and clients. The Inspector
+backend uses it for archive reads, and clients use it to register their protocol
+listeners. Clients read the transcript index and active epoch with their
+ordinary membership credentials. Capture also works with both inspector
+containers stopped.
+
+`ENABLE_DEMO` accepts `true` and `false` regardless of case or surrounding
+whitespace and defaults to `false` when unset. Set a nonblank `DEMO_KEY` when
+enabling the demo. To keep ordinary chat without the demo capabilities, set
+`ENABLE_DEMO=false`. When updating an existing local `.env`, remove the
+previous demo switches and credentials.
 
 ## Live protocol view
 
-Start an isolated Compose demo with the live protocol feed enabled. Add these
-exports to the launch commands above. Use `--mode browser` for the launcher
-if you need its containerized desktop.
-
-```bash
-export DEMO_PROTOCOL_WS_ENABLED=true
-export DEMO_PROTOCOL_REGISTRATION_KEY="$(openssl rand -hex 32)"
-python run_demo.py --mode native
-```
+Use the same launch commands for the live protocol feed. Pass `--mode browser`
+to the launcher if you need its containerized desktop.
 
 1. Have Alice create a group. Invite Bob, Edith, and Fred. In each invited
    client, accept the invitation, complete the join from Alice’s client, then
@@ -76,12 +78,10 @@ The feed starts at that snapshot and streams new events. The page keeps up to
 when available. When the roster is missing, the receiver cards show the receipts
 observed so far. The key, nonce, and chain display values are synthetic.
 
-For a throwaway run that tests individual message keys, also export
-`DEMO_MESSAGE_KEYS_ENABLED=true` before launching Compose. In `/visual`,
-select an observed message and click **Copy message key**. The value is a
-`v1.` prefix followed by standard Base64 encoding of the 16-byte AES key and
-the 12-byte effective nonce. The copy button appears when the live feed has
-observed a successful send or receive with key capture enabled.
+In `/visual`, select an observed message and click **Copy message key**. The
+value is a `v1.` prefix followed by standard Base64 encoding of the 16-byte
+AES key and the 12-byte effective nonce. The copy button appears when the
+live feed has observed a successful send or receive with key capture enabled.
 
 Paste a capture into the transcript inspector and click **Inspect transcript**.
 On a ciphertext row, paste the copied value in **Message key** and click
@@ -109,9 +109,14 @@ docker compose build inspector inspector-backend
 
 The backend can also run directly from the repository root with
 `python -m Inspector.backend`. Set `INSPECTOR_SERVER_URL` to the reachable
-chat API origin and supply the deployment's `SERVER_INSPECTOR_KEY` for
-archive reads. The local Python entry point serves the browser build
-from `Inspector/frontend/dist/` when that directory exists.
+chat API origin. Export `ENABLE_DEMO=true` and the same `DEMO_KEY` for the
+API, Inspector backend, and real clients. To register direct-run listeners,
+set `INSPECTOR_PROTOCOL_UPSTREAMS` on the backend to a JSON object mapping
+each client alias to its WebSocket URL. Configure each client with that alias
+and the backend's registration URL as described in the [client README](../Client/README.md#protocol-visualizer-websocket).
+The local Python entry point serves the transcript inspector at `/` from
+`Inspector/frontend/dist/` when that directory exists. The Compose web service
+serves both `/` and `/visual`.
 
 The automated rotation rehearsal needs a disposable PostgreSQL database
 named `chat_demo_migration_test`. Set `RUN_POSTGRES_TESTS=1` and
