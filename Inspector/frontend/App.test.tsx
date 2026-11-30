@@ -9,6 +9,52 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const compactCapture = {
+  format_version: "1",
+  metadata: {group_id: "gid", group_name: 'Demo "A": [room]', user_id: "bob", display_name: "Bob",
+    applied_epoch: 2, last_transcript_index: 7, captured_at: "2025-01-01T00:00:00Z"},
+  epoch_transcript_hash: btoa("a".repeat(32)),
+  sender_data_secret: btoa("b".repeat(32)),
+  leaves: [null],
+};
+
+function paste(input: HTMLTextAreaElement, text: string) {
+  return fireEvent.paste(input, {clipboardData: {getData: () => text}});
+}
+
+it("formats a complete pasted capture without submitting or changing its JSON data", () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(<App/>);
+  const input = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
+  expect(paste(input, JSON.stringify(compactCapture))).toBe(false);
+  expect(input.value).toBe(JSON.stringify(compactCapture, null, 2));
+  expect(JSON.parse(input.value)).toEqual(compactCapture);
+  expect(fetch).not.toHaveBeenCalled();
+
+  input.select();
+  const exactCounter = "9007199254740993";
+  expect(paste(input, JSON.stringify(compactCapture).replace('"last_transcript_index":7',
+    '"last_transcript_index":' + exactCounter))).toBe(false);
+  expect(input.value).toContain('"last_transcript_index": ' + exactCounter);
+});
+
+it.each(['{"format_version":', '{"format_version": nope}'])(
+  "leaves an invalid or incomplete paste editable (%s)", (malformed) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<App/>);
+    const input = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
+    expect(paste(input, malformed)).toBe(true);
+    // jsdom leaves native paste insertion to the caller.
+    fireEvent.change(input, {target: {value: malformed}});
+    expect(input.value).toBe(malformed);
+    fireEvent.change(input, {target: {value: '{"format_version":"1"}'}});
+    expect(input.value).toBe('{"format_version":"1"}');
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
 it("submits only the pasted capture, focuses a row and clears results on retry", async () => {
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({capture: {group_name: "Demo",
     group_id: "gid", user_id: "bob", display_name: "Bob", applied_epoch: 2, last_transcript_index: 7},
@@ -45,12 +91,14 @@ it("posts a key only for its row and restores the original ciphertext after a fa
     .mockResolvedValueOnce(Response.json({result: "Missing capture context", plaintext: null}));
   vi.stubGlobal("fetch", fetch);
   render(<App/>);
-  const capture = {format_version: "1"};
-  const captureInput = screen.getByLabelText("Demo capture JSON");
-  fireEvent.change(captureInput, {target: {value: JSON.stringify(capture)}});
+  const capture = compactCapture;
+  const captureInput = screen.getByLabelText<HTMLTextAreaElement>("Demo capture JSON");
+  expect(paste(captureInput, JSON.stringify(capture))).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Inspect transcript"));
   const row = (index: number) => within(screen.getByRole("row", {name: new RegExp("^#" + index + " ")}));
   await screen.findByText("first cipher");
+  expect(fetch.mock.calls[0][1].body).toBe(JSON.stringify(capture, null, 2));
   fireEvent.change(captureInput, {target: {value: "{}"}});
 
   function attempt(index: number, value: string) {

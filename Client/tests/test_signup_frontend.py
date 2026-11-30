@@ -14,7 +14,7 @@ from Security.models.key_models.protocols.application_message import Application
 
 from Client.networking.api_client import ApiHttpError, ApiTransportError
 from Client.models.messaging.chat import ChatEntry, ChatSync
-from Client.ui.chat_controls import ChatResult
+from Client.ui.chat_controls import ChatRequest, ChatResult
 from Client.models.groups.group_summary import GroupSummary
 from Client.models.groups.membership import MembershipSyncResult
 from Client.models.invitations.server_invitation import ServerInvitation
@@ -655,6 +655,41 @@ class ConversationBackend(FakeBackend):
     @override
     def recover_chat(self, group_id: str, message_id: UUID) -> ChatEntry:
         return self._operation(group_id, f"recover:{message_id}")
+
+
+def test_chat_labels_resolve_loaded_and_live_senders_without_changing_ids() -> None:
+    backend = ConversationBackend()
+    first = UserProfile("peer-1", "Alex")
+    second = UserProfile("peer-2", "Alex")
+    packet = ApplicationMessage("one", 1, b"", b"")
+    loaded = ChatEntry(UUID(int=1), packet, first.id, "Loaded message", 1)
+    received = ChatEntry(UUID(int=2), packet, second.id, "Live message", 2)
+    own = ChatEntry(UUID(int=3), packet, _PROFILE.id, "My message", 3)
+    backend.history["one"] = (loaded, own)
+
+    with _start(backend) as (controller, worker, states):
+        _ = _poll_next(controller, states)
+        controller.refresh_directory()
+        backend.refreshes.get(timeout=3)
+        backend.directory_results.put([first])
+        _ = _poll_next(controller, states)
+
+        controller.select_group("one")
+        controller.request_chat("history")
+        state = _poll_next(controller, states)
+        assert state.chat_sender_labels() == ("Alex", _PROFILE.display_name)
+
+        history = (loaded, received, own)
+        worker.results.put(ChatResult(ChatRequest("one", "live"), history, "Up to date."))
+        state = _poll_next(controller, states)
+        assert state.chat_sender_labels() == ("Alex", "Unknown sender", _PROFILE.display_name)
+        assert [row.sender for row in state.chat.history] == [first.id, second.id, _PROFILE.id]
+        backend.refreshes.get(timeout=3)
+        backend.directory_results.put([first, second])
+        state = _poll_next(controller, states)
+        assert state.chat_sender_labels() == ("Alex", "Alex", _PROFILE.display_name)
+        assert state.chat.history == history
+        assert [row.sender for row in state.chat.history] == [first.id, second.id, _PROFILE.id]
 
 
 def test_chat_results_stay_with_their_group_and_stop_after_close() -> None:

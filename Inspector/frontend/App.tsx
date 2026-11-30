@@ -8,6 +8,34 @@ type Row = { transcript_index: number; epoch: number | null; relation: string; r
 type Report = { capture: Capture; rows: Row[] };
 type KeyResult = { result: string; plaintext: string | null };
 
+function formatCapture(text: string): string | null {
+  try {
+    const capture: unknown = JSON.parse(text);
+    if (capture === null || typeof capture !== "object" || Array.isArray(capture)) return null;
+  } catch {
+    return null;
+  }
+
+  // Format the original tokens so numeric values and escaped strings are preserved.
+  let depth = 0;
+  const newline = () => "\n" + "  ".repeat(depth);
+  return text.replace(/"(?:[^"\\]|\\.)*"|\{\s*\}|\[\s*\]|[{}\[\],:]|\s+/g, token => {
+    switch (token) {
+      case "{":
+      case "[":
+        depth++;
+        return token + newline();
+      case "}":
+      case "]":
+        depth--;
+        return newline() + token;
+      case ",": return token + newline();
+      case ":": return ": ";
+      default: return token.startsWith('"') ? token : token.replace(/\s/g, "");
+    }
+  });
+}
+
 export function App() {
   const live = /^\/visual\/?$/.test(window.location.pathname);
   return <>
@@ -27,6 +55,15 @@ function TranscriptInspector() {
   const [focus, setFocus] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function pasteCapture(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const {value, selectionStart, selectionEnd} = event.currentTarget;
+    if (value.slice(0, selectionStart).trim() || value.slice(selectionEnd).trim()) return;
+    const formatted = formatCapture(event.clipboardData.getData("text/plain"));
+    if (formatted === null) return;
+    event.preventDefault();
+    setJson(formatted);
+  }
 
   async function inspect() {
     setBusy(true);
@@ -48,7 +85,7 @@ function TranscriptInspector() {
 
   return <main><header><h1>Transcript inspector</h1></header>
     <section><label>Demo capture JSON<textarea rows={5} autoComplete="off" spellCheck={false}
-      value={json} disabled={busy} onChange={e => setJson(e.target.value)}/></label>
+      value={json} disabled={busy} onChange={e => setJson(e.target.value)} onPaste={pasteCapture}/></label>
       <button disabled={busy || !json.trim()} onClick={inspect}>Inspect transcript</button></section>
     {busy && <p role="status">Inspecting transcript…</p>}
     {error && <p role="alert">{error}</p>}

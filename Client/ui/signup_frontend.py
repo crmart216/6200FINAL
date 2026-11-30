@@ -592,6 +592,15 @@ class SignupState:
     membership_busy: bool = False
     chat: Conversation = Conversation()
 
+    def display_names(self) -> dict[str, str]:
+        return {user.id: user.display_name for user in self.users}
+
+    def chat_sender_labels(self) -> tuple[str, ...]:
+        names = self.display_names()
+        if self.profile is not None:
+            names[self.profile.id] = self.profile.display_name
+        return tuple(names.get(row.sender) or "Unknown sender" for row in self.chat.history)
+
     def can_decide(self) -> bool:
         invitation_id = self.selected_invitation_id
         return (
@@ -624,6 +633,7 @@ class SignupController:
         self._state: SignupState = SignupState(status="Checking local account…")
         self._closed: bool = False
         self._conversations: dict[str, Conversation] = {}
+        self._next_chat_directory_refresh: float = 0.0
         self._render(self._state)
 
     def submit(self, display_name: str) -> None:
@@ -705,6 +715,17 @@ class SignupController:
         )
         if group_id == self._state.selected_group_id:
             self._show(self._state)
+            self._refresh_chat_directory(history)
+
+    def _refresh_chat_directory(self, history: tuple[ChatEntry, ...]) -> None:
+        state = self._state
+        now = monotonic()
+        if state.profile is None or state.refreshing or now < self._next_chat_directory_refresh:
+            return
+        names = state.display_names()
+        if any(row.sender != state.profile.id and not names.get(row.sender) for row in history):
+            self._next_chat_directory_refresh = now + _RECONCILE_SECONDS
+            self.refresh_directory()
 
     def select_user(self, user_id: str | None) -> None:
         if self._closed or user_id == self._state.selected_user_id:
@@ -1014,7 +1035,7 @@ class SignupFrontend:
         _ = self._chat_text.configure(yscrollcommand=chat_scrollbar.set)
         chat_scrollbar.pack(side="right", fill="y")
         self._chat_text.pack(fill="both", expand=True, side="left")
-        self._shown_chat: tuple[ChatEntry, ...] = ()
+        self._shown_chat: tuple[tuple[ChatEntry, ...], tuple[str, ...]] = ((), ())
         self._draft: tk.StringVar = tk.StringVar(master=root)
         self._chat_entry: ttk.Entry = ttk.Entry(self._chat_tab, textvariable=self._draft)
         self._chat_entry.pack(fill="x", pady=(5, 0))
@@ -1151,7 +1172,7 @@ class SignupFrontend:
         )
         members = tuple(user_id for user_id in state.members if user_id != profile.id)
         if members != self._shown_members:
-            names = {user.id: user.display_name for user in state.users}
+            names = state.display_names()
             _ = self._members.configure(values=tuple(
                 f"{names[user_id]} ({user_id})" if user_id in names else user_id for user_id in members
             ))
@@ -1225,12 +1246,12 @@ class SignupFrontend:
             _ = self._chat_group.current(self._chat_group_ids.index(group_id))
         else:
             self._chat_group.set("")
-        if self._shown_chat != chat.history:
-            self._shown_chat = chat.history
+        labels = state.chat_sender_labels()
+        if self._shown_chat != (chat.history, labels):
+            self._shown_chat = (chat.history, labels)
             _ = self._chat_text.configure(state="normal")
             self._chat_text.delete("1.0", "end")
-            for row in chat.history:
-                sender = "You" if state.profile is not None and row.sender == state.profile.id else row.sender
+            for row, sender in zip(chat.history, labels, strict=True):
                 pending = " (pending)" if row.index is None else ""
                 self._chat_text.insert("end", f"{sender}{pending}: {row.body}\n")
             _ = self._chat_text.configure(state="disabled")
@@ -1302,7 +1323,7 @@ class SignupFrontend:
         ) else "")
         if state.invitations == self._shown_invitations and state.users == self._invitation_users:
             return
-        names = {user.id: user.display_name for user in state.users}
+        names = state.display_names()
         for tree, items, incoming in (
             (self._incoming, state.incoming(), True),
             (self._outgoing, state.outgoing(), False),
