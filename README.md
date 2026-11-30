@@ -2,24 +2,56 @@
 
 ## Run the demo
 
-Run the demo from the repository root on `Final-Secure-State`.
+Use Python 3.10 or newer, a running Docker Engine with Linux container
+support, and Docker Compose 2.24.4 or newer. Run as your desktop user with
+Docker access. With Docker Desktop, allow access to the checkout. The
+first build may need internet access.
+
+### Enable the demo in `.env`
+
+From the repository root on `Final-Secure-State`, copy `.env.example` to
+`.env` if it does not already exist. On Linux or macOS, run
+`cp .env.example .env`. In PowerShell, run
+`Copy-Item .env.example .env`.
+
+Open a Python shell by running `python`, then enter these lines. Each call
+prints a separate URL-safe value generated from 32 random bytes.
+
+```python
+import secrets
+print(secrets.token_urlsafe(32))  # POSTGRES_PASSWORD
+print(secrets.token_urlsafe(32))  # CHAT_APP_PASSWORD
+print(secrets.token_urlsafe(32))  # DEMO_KEY
+```
+
+Exit the Python shell with `exit()`. Edit `.env` in the repository root,
+replace the placeholder values with the generated values, and **set
+`ENABLE_DEMO=true`**. Keep the existing database passwords if the demo
+database has already been initialized.
+
+```dotenv
+POSTGRES_PASSWORD=<first generated value>
+CHAT_APP_PASSWORD=<second generated value>
+ENABLE_DEMO=true
+DEMO_KEY=<third generated value>
+```
+
+Save `.env`, then run the demo from the repository root:
 
 ```sh
 python run_demo.py
 ```
 
-The launcher requires Python 3.10 or newer, a running Docker Engine that can
-run Linux containers, and Docker Compose 2.24.4 or newer. Run it as your
-desktop user with access to Docker. If you use Docker Desktop, allow Docker
-to access the checkout. The first build may need internet access to download
-images and packages.
+### What the `.env` settings do
 
-Before the first launch, copy `.env.example` to `.env`. Set
-`POSTGRES_PASSWORD` and `CHAT_APP_PASSWORD` to separate random hexadecimal
-values. Set `ENABLE_DEMO=true` and give `DEMO_KEY` its own random hexadecimal
-value. These settings enable the inspector, the live protocol view, and the
-client capture controls. If you already have a demo database, keep its
-existing database credentials.
+| Setting | Purpose |
+| --- | --- |
+| `POSTGRES_PASSWORD` | Password for the PostgreSQL administrator used to initialize the demo database. |
+| `CHAT_APP_PASSWORD` | Password for the application database user. Compose uses it to build the server's database URL. |
+| `ENABLE_DEMO` | Set to `true` to enable the Inspector, live protocol view, and client capture controls. |
+| `DEMO_KEY` | Shared secret used by the demo services for Inspector access. Use a separate value for each branch's isolated demo. |
+| `SERVER_PUBLIC_SIGNUP_ENABLED` | The launcher enables signup for this run so the five clients can register. |
+| `SERVER_DEMO_IDENTITIES` | Optional preconfigured identities. Leave the template entry alone for a normal launcher run, which defaults to an empty list of preconfigured identities. |
 
 The launcher starts five clients: Alice, Bob, Edith, Fred, and Greg. On
 Linux it tries native X11 or XWayland when `xauth` and `xdpyinfo` are available
@@ -49,138 +81,143 @@ when finished. Press Ctrl+C in the launcher terminal to stop the demo.
 
 ### System and threat model
 
-The launcher provides five clients. The main compromise exercise uses two
-active members, Alice and Bob, so message indices and epoch transitions are
-easy to follow. The membership exercise expands the same group using the
-other demo clients. The group creator can invite or remove members during
-a conversation. An invitee accepts before the creator completes the join.
-Clients can sync membership to apply the resulting epoch.
+The demo uses one group with **five active members** in each build. Alice
+creates it, then Bob, Edith, Fred, and Greg join one at a time. Members can
+join or be removed mid-conversation. The founder invites each new member,
+the invitee accepts, and the founder completes the join. The founder can
+also remove members. Clients use **Sync membership** to apply changes.
 
-Consider a passive network observer who records ciphertext and visible
-metadata and later obtains Bob's long-term identity signing key at time T.
-Ciphertext and metadata alone do not supply message keys. Bob's signing key
-can produce signatures as Bob, subject to the protocol's other authorization
-and cryptographic checks. It cannot produce Alice's signatures or derive
-Bob's sender chains, so a signing-key-only compromise does not decrypt past
-or future messages.
+The attacker is a passive network observer who records ciphertext and
+visible metadata. At **time T**, the attacker obtains Greg's long-term
+**Ed25519 identity signing key**. That key allows signatures as Greg,
+subject to the protocol's other checks. It supplies neither another
+member's signing key nor the material needed to decrypt chat messages in
+either build. Without decryption material, the observer can still see
+visible metadata such as the group ID and epoch.
 
-The live decryption exercise models an additional disclosure at the same
-time T. **Copy demo capture** exports Bob's active-epoch decryption context,
-including his current per-sender receive state. We take the capture
-immediately after the first rotation. That capture cannot recover the
-earlier epoch. It can decrypt subsequent messages whose generations are
-reachable from the captured chains in the captured epoch. The exercise
-tests those messages before the next epoch change. Earlier message keys
-recorded separately by the live visualizer are used only for the
-individual-key test.
+The live comparison models an additional disclosure at T: Greg's current
+**chat decryption state**. Take both captures after message **#7**. In the
+fixed-key build the capture discloses the shared AES key and its fixed
+nonce, which can open all recorded messages protected by that pair. In the
+ratcheted build the capture discloses active-epoch decryption context and
+per-sender receive state. It can open messages reachable from those chains
+in the captured epoch. It cannot recover the earlier epoch or give access
+to a subsequent rekeyed epoch. The walkthrough sends #8–#12 in the
+captured epoch to show the scope of the disclosure.
 
 ### Live comparison
 
 #### 1. Fixed-key build on `Final-Insecure-State`
 
-This part requires the fixed-key implementation on `Final-Insecure-State`.
-Use a separate checkout and a fresh Compose project for that branch, and
-stop its launcher before starting the secure branch because both use the
-same host ports.
+Use the [`Final-Insecure-State` branch](https://github.com/crmart216/6200FINAL/tree/Final-Insecure-State)
+for the mandatory no-ratchet failure case. Use a separate checkout and a
+fresh Compose project for each build. For example, set
+`COMPOSE_PROJECT_NAME=chat6200-insecure` in the insecure checkout's `.env`
+and `COMPOSE_PROJECT_NAME=chat6200-secure` in the secure checkout's `.env`.
+Enable the demo in both checkouts using the setup above. Stop the first
+launcher before starting the second because both use the same host ports.
 
-1. Launch the insecure build, create a group as Alice, and invite Bob.
-   Accept in Bob's client, complete the join in Alice's client, and sync
-   Bob. Send messages from both clients and record their transcript indices.
-2. Open **Malory's Message Decryption Tool**. Enter the group ID and click
-   **Inspect Encrypted Messages** to load the ciphertext.
-3. At time T, use the group-state capture control to copy the group key and
-   nonce. Enter them in the tool and click **Decrypt**. Confirm that the
-   messages sent before T decrypt.
-4. Send more messages from Alice and Bob. Reload the transcript and decrypt
-   it with the same captured key and nonce. Confirm that the rows on both
-   sides of T decrypt without a second capture.
+1. Launch the insecure build and create a group as Alice. For each of Bob,
+   Edith, Fred, and Greg, use **Directory → Invite selected user** in
+   Alice's client, **Invitations → Accept** in the invitee's client, and
+   **Complete join** in Alice's client. Sync membership and confirm the
+   roster contains all five before sending.
+2. Send one message at a time in this order: Alice, Bob, Edith, Fred, Greg,
+   Alice, Bob. Confirm that the transcript shows **#1–#7** with all five
+   members represented.
+3. At T, use **Copy demo capture** in Greg's chat to copy the fixed group
+   key and nonce. Copy the group ID into **Malory's Message Decryption
+   Tool**, click **Inspect Encrypted Messages**, then enter the captured
+   key and nonce and click **Decrypt**. Confirm that #1–#7 decrypt.
+4. Send one more message from each of Alice, Bob, Edith, Fred, and Greg.
+   Reload the transcript and click **Decrypt** with the same key and nonce.
+   Confirm that all rows **#1–#12** decrypt. The fixed pair stays the same
+   across messages, so one disclosure recovers ciphertext from both sides
+   of T.
 5. Stop the insecure build and start the secure build with fresh demo data.
 
 #### 2. Ratcheted build on `Final-Secure-State`
 
-1. In Alice's client, click **Create group**. In **Directory**, refresh the
-   list if needed, select Bob, and click **Invite selected user**. In Bob's
-   **Invitations** tab, select the invitation and click **Accept**. Complete
-   the join in Alice's client and sync membership in Bob's client. Confirm
-   that both clients show the group and its roster.
-2. Open the [live protocol view](http://127.0.0.1:8766/visual) before sending
-   any messages. In chat, click **Copy group ID**, paste it into the live
-   view, and click **Connect**. Use **View as** to switch between Alice and
-   Bob and check that they show the same applied epoch.
-3. Send the first message as Alice. Select it in the live view and compare
-   Alice's sender trace with Bob's receiver trace after Bob receives it.
-   Look at the epoch, sender generation, message key, effective nonce, and
-   next chain state. Pin the current **Trace epoch** if you want to keep
-   this derivation visible during rotation.
-4. Send six more messages as Alice. Pause after message **#7** and sync both
-   clients until both show the new epoch. If the capture reports a stale
-   epoch, sync Bob again.
-5. In Bob's chat, click **Copy demo capture**. The cutoff should be **#7**.
-   Paste the capture into **Demo capture JSON** in
-   [Malory's Message Decryption Tool](http://127.0.0.1:8766/). Keep this
-   capture for the rest of the comparison.
-6. Send messages **#8** and **#9** as Alice in the new epoch. In the tool,
-   click **Inspect Encrypted Messages** with Bob's cutoff-#7 capture still
-   in the input. Compare the result with the fixed-key build.
+1. Create a group as Alice and repeat the same invite, accept, complete,
+   and sync steps for Bob, Edith, Fred, and Greg. Confirm all five clients
+   show the same roster before sending.
+2. Open the [live protocol view](http://127.0.0.1:8766/visual). In chat
+   click **Copy group ID**, paste it into the live view, and click
+   **Connect**. Switch between clients using **View as** and confirm they
+   show the same applied epoch.
+3. Send **#1–#6** in order from Alice, Bob, Edith, Fred, Greg, then Alice.
+   Send serially and confirm each message receives an index before sending
+   the next one. Select one of Alice's messages in the live view and compare
+   her sender trace with another member's receiver trace. Compare Alice's
+   two sends to see her generation advance and the message key and
+   effective nonce change. Pin the **Trace epoch** if needed. After #6,
+   save a separate **Copy demo capture** from Greg for the TA's earlier-epoch
+   key test.
+4. Send **#7** as Bob. Pause sends while Alice's client publishes the
+   seven-message rotation. Click **Sync membership** in Alice's client if
+   needed, then sync all five clients until they show the new epoch.
+5. At T, click **Copy demo capture** in Greg's chat. Verify the capture
+   shows the new applied epoch and cutoff **#7**. Paste it into **Demo
+   capture JSON** in [Malory's Message Decryption Tool](http://127.0.0.1:8766/).
+   Keep it separate from the earlier-epoch capture.
+6. Send **#8–#12** in order from Alice, Bob, Edith, Fred, and Greg. Click
+   **Inspect Encrypted Messages** with Greg's cutoff-#7 capture still in
+   the input. Compare the results with the fixed-key build.
 
-| Transcript indices | Time relative to the capture | Expected result with Bob's cutoff-#7 capture |
-| --- | --- | --- |
-| #1–#7 | Before T, including the cutoff | **Authentication failed**. The archived ciphertext remains visible. |
-| #8–#9 | After T | **Decrypted**. The tool displays the authenticated plaintext. |
+| Transcript indices | Time relative to T | Fixed key and nonce | Ratcheted cutoff-#7 capture |
+| --- | --- | --- | --- |
+| #1–#7 | Before T, including the cutoff | **Decrypted** | **Authentication failed** |
+| #8–#12 | After T, within the captured epoch | **Decrypted** | **Decrypted** |
 
 ### TA-selected message and key test
 
-Keep `/visual` open while the chat runs so it can retain live derivation
-traces. Ask the TA to choose a transcript index, then focus its row in
-**Malory's Message Decryption Tool**. Identify the row's epoch and its
-result under the cutoff-#7 capture.
+Keep `/visual` connected before and during the sends so it records the
+live ratchet traces. Ask the TA to pick any transcript index from #1–#12.
+In **Malory's Message Decryption Tool**, find that row and identify its
+epoch and result under Greg's cutoff-#7 capture.
 
-For an exact-key test, use a capture from the selected row's epoch. If the
-TA wants to choose from either epoch, take a separate **Copy demo capture**
-after message **#6** and before the seventh send. Keep that capture separate
-from the main cutoff-#7 capture. It supplies the earlier epoch context for
-the key test. Reload the main cutoff-#7 capture afterward to restore the
-before-and-after comparison.
-
-1. In `/visual`, select the TA's message and copy the full **Message key**
-   value, including its `v1.` prefix. The value contains the actual AES-GCM
-   key and effective nonce from the observed ratchet step.
-2. In the transcript tool, load the capture from the selected row's epoch
-   and click **Inspect Encrypted Messages**. Paste the copied value into
-   **Message key** on the selected row and click **Try key**. The matching
-   key and nonce should produce **Decrypted** and show the verified
-   plaintext.
-3. Copy the key from a different message in the same epoch and try it
-   against the selected row. It should report **Authentication failed**.
-   For example, use the #8 key on #9, or the #9 key on #8.
-4. Repeat the selected-row test using a capture from the other epoch. The
-   tool reports **Missing capture context**. This means it lacks the
-   epoch context needed to authenticate that row.
+1. In `/visual`, choose the selected row's **Trace epoch** and select the
+   message. Show the sender generation, message key, effective nonce,
+   and next chain state. Copy the complete **Message key** value including
+   its `v1.` prefix. It contains that message's AES-GCM key and effective nonce.
+2. Load the capture for that row's epoch and click **Inspect Encrypted
+   Messages**. Use the separate cutoff-#6 capture for #1–#7 and the main
+   cutoff-#7 capture for #8–#12. Paste the matching value into **Message
+   key** on the chosen row and click **Try key**. Expect **Decrypted**
+   with verified plaintext.
+3. Copy the value for a different message in the same epoch and try it on
+   the TA's chosen row. Expect **Authentication failed**. This checks
+   that the chosen row requires its own message key and nonce even within
+   the same epoch.
+4. Try the matching key again with the other epoch's capture loaded.
+   Expect **Missing capture context**, which means the tool lacks the epoch
+   context required for that test. Reload the main cutoff-#7 capture to
+   restore the before-and-after comparison.
 
 ### Membership changes and message authentication
 
-After the key test, return `/visual` to the live epoch and continue in the
-same secure group.
+Continue in the same secure group and return `/visual` to the live epoch.
 
-1. Have Alice invite Edith. Accept in Edith's client, complete the join in
-   Alice's client, and sync all three clients. Compare the roster and epoch
-   before and after the join in `/visual`. Send a new message and confirm
-   Edith receives it. Her new epoch state provides no keys for the
-   pre-join ciphertext.
-2. In Alice's **Members** tab, select Edith and click
-   **Remove selected member**. Sync the clients and send another message.
-   Alice and Bob should receive it in the new epoch. Edith is outside that
-   epoch and her retained old state cannot decrypt its messages. Any
-   plaintext she received while authorized remains known to her.
-3. Inspect a successfully decrypted row. **Verified plaintext** means the
-   tool authenticated the ciphertext and checked the sender's signature.
-   Possession of group decryption material does not supply another
-   member's signing key.
+1. In Alice's **Members** tab, select Edith and click **Remove selected
+   member**. Sync membership and compare the rosters and epochs in
+   `/visual`. Send a message and confirm the four remaining members can
+   read it. Edith's old state cannot decrypt it. Edith retains any
+   plaintext she already received while authorized.
+2. Invite Edith back, accept in her client, complete the join in Alice's
+   client, and sync all five clients. Send a new message and confirm Edith
+   receives it. Her new epoch state supplies no keys for the ciphertext
+   sent while she was out of the group.
+3. Inspect a successfully opened row. **Verified plaintext** indicates
+   successful AES-GCM authentication and verification of the sender's
+   **Ed25519** signature. A member with shared decryption material can
+   read authorized traffic but cannot use that material to sign as
+   another member.
 
-Membership updates establish fresh epochs for the resulting roster.
-Existing archived ciphertext keeps its original epoch and message index.
-The live view shows sender chains advancing within an epoch and fresh
-chains appearing after rotation or a membership change.
+Per-sender ratchets advance within an epoch, and rotations and membership
+changes establish fresh epoch secrets for the resulting roster. Archived
+messages keep their original epoch and transcript index. Adding or removing
+a member therefore requires rekeying the current group, with no need to
+reencrypt the archived history.
 
 ## Reset the demo
 
