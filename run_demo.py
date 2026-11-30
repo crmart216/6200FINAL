@@ -190,6 +190,10 @@ def native_auth(env: Environment, cookie: Path) -> str:
     if missing:
         raise StartupError(f"Missing native display tools: {', '.join(missing)}.")
 
+    probe_env = dict(env, DISPLAY=display, XAUTHORITY=str(cookie))
+    if capture(["xdpyinfo"], probe_env, timeout=5).returncode == 0:
+        return display
+
     for source in dict.fromkeys(xauthority_files(env)):
         if not source.is_file() or source == cookie:
             continue
@@ -257,7 +261,7 @@ def browser_override(directory: Path, port: int) -> tuple[Path, str]:
     build_dir.mkdir()
     _ = (build_dir / "Dockerfile").write_text(BROWSER_DOCKERFILE, encoding="utf-8")
     entry = directory / "desktop.sh"
-    _ = entry.write_text(BROWSER_ENTRY, encoding="utf-8")
+    _ = entry.write_text(BROWSER_ENTRY, encoding="utf-8", newline="\n")
     auth_mount = bind(cookie, AUTH_MOUNT)
     desktop: dict[str, JsonValue] = {
         "build": {"context": str(build_dir)},
