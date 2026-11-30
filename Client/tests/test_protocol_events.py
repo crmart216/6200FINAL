@@ -21,6 +21,7 @@ from Client.signup_frontend import MembershipRequest, SignupWorker
 from Client.tests.test_archive_chat import ChatRelay, joined
 from Client.tests.test_chat_live import wait_for_chat
 from Client.tests.test_protocol_ws import _connect, _database_dump, _request, _subscribe  # pyright: ignore[reportPrivateUsage]
+from Inspector.backend.capture import decode_message_key
 
 
 @contextmanager
@@ -68,12 +69,14 @@ def _no_event(socket: Connection) -> None:
         _ = socket.recv(timeout=0.15)
 
 
-def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path) -> None:
+@pytest.mark.parametrize("capture_keys", [False, True])
+def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capture_keys: bool) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")
     body = "Private observer test payload"
     bob_db = tmp_path / "bob" / "client.sqlite"
-    alice_feed, bob_feed = ProtocolFeed(), ProtocolFeed()
+    alice_feed = ProtocolFeed(capture_message_keys=capture_keys)
+    bob_feed = ProtocolFeed(capture_message_keys=capture_keys)
     with (
         _worker(relay, "alice", alice_feed) as alice, _worker(relay, "bob", bob_feed) as bob,
         _observer(alice, alice_feed) as sender, _observer(bob, bob_feed) as receiver,
@@ -109,6 +112,14 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path) -> N
         assert received["type"] == "message_received"
         assert received["stream_id"] == receiver_start["stream_id"] and received["sequence"] == 2
         shared = {"group_id", "message_id", "epoch", "sender_leaf", "generation", "transcript_index", "trace"}
+        if capture_keys:
+            shared.add("demo_message_key")
+            token = sent["demo_message_key"]
+            assert isinstance(token, str)
+            material = decode_message_key(token)
+            for db in (bob_db, tmp_path / "alice" / "client.sqlite"):
+                dump = "\n".join(_database_dump(db))
+                assert token not in dump and material.key.hex().upper() not in dump.upper()
         assert set(sent) == set(received) == shared | {"type", "version", "stream_id", "sequence"}
         assert all(sent[key] == received[key] for key in shared)
 

@@ -14,9 +14,9 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .capture import DemoCapture
-from .contracts import DemoGroup, InspectionResponse
-from .inspection import inspect
+from .capture import DemoCapture, decode_message_key
+from .contracts import DemoGroup, InspectionResponse, MessageKeyRequest, MessageKeyResult
+from .inspection import ArchiveEntry, inspect, try_message_key
 from .protocol_directory import ProtocolDirectory, protocol_routes
 
 
@@ -40,8 +40,7 @@ class Inspector:
         except ValueError:
             raise HTTPException(502, "Invalid group list from the archive.") from None
 
-    def inspect_capture(self, capture: DemoCapture) -> InspectionResponse:
-        gid = capture.metadata.group_id
+    def archive(self, gid: str) -> list[object]:
         if not any(group.group_id == gid for group in self.groups()):
             raise HTTPException(404, "Unknown demo group. Check the capture and deployment.")
         if gid in (".", ".."):
@@ -49,10 +48,42 @@ class Inspector:
         archive = self.read(f"/api/groups/{quote(gid, safe='')}/messages")
         if not isinstance(archive, list):
             raise HTTPException(502, "Invalid transcript from the archive.")
+        return cast(list[object], archive)
+
+    def inspect_capture(self, capture: DemoCapture) -> InspectionResponse:
         try:
-            return inspect(capture, cast(list[object], archive))
+            return inspect(capture, self.archive(capture.metadata.group_id))
         except ValueError:
             raise HTTPException(502, "Invalid transcript from the archive.") from None
+
+    def inspect_message_key(self, attempt: MessageKeyRequest) -> MessageKeyResult:
+        try:
+            if not isinstance(attempt.message_key, str):
+                raise ValueError
+            material = decode_message_key(attempt.message_key)
+        except ValueError:
+            raise HTTPException(422, "Invalid key format. Paste the message key copied from the live protocol view.") from None
+
+        try:
+            archive = self.archive(attempt.capture.metadata.group_id)
+            matches = [item for item in archive
+                       if ArchiveEntry.model_validate(item).transcript_index == attempt.transcript_index]
+            if len(matches) > 1:
+                raise ValueError("Duplicate transcript index.")
+        except ValueError:
+            raise HTTPException(502, "Invalid transcript from the archive.") from None
+        if not matches:
+            raise HTTPException(404, "Unknown transcript row.")
+        return try_message_key(attempt.capture, matches[0], material)
+
+
+async def _read_capture_body(request: Request) -> bytearray:
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 1024 * 1024:
+            raise HTTPException(413, "Capture exceeds the 1 MiB limit.")
+        data.extend(chunk)
+    return data
 
 
 def create_app(inspector: Inspector, directory: ProtocolDirectory | None = None) -> FastAPI:
@@ -74,16 +105,21 @@ def create_app(inspector: Inspector, directory: ProtocolDirectory | None = None)
 
     @app.post("/inspector/attempt")
     async def attempt(request: Request) -> InspectionResponse:
-        data = bytearray()
-        async for chunk in request.stream():
-            if len(data) + len(chunk) > 1024 * 1024:
-                raise HTTPException(413, "Capture exceeds the 1 MiB limit.")
-            data.extend(chunk)
+        data = await _read_capture_body(request)
         try:
             capture = DemoCapture.model_validate_json(data)
         except ValidationError:
             raise HTTPException(422, "Invalid capture. Paste the complete version 1 demo JSON.") from None
         return await run_in_threadpool(inspector.inspect_capture, capture)
+
+    @app.post("/inspector/attempt-key")
+    async def attempt_key(request: Request) -> MessageKeyResult:
+        data = await _read_capture_body(request)
+        try:
+            key_attempt = MessageKeyRequest.model_validate_json(data)
+        except ValidationError:
+            raise HTTPException(422, "Expected a complete version 1 demo capture and a transcript row.") from None
+        return await run_in_threadpool(inspector.inspect_message_key, key_attempt)
 
     app.include_router(protocol_routes(directory or ProtocolDirectory({})))
 

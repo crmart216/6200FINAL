@@ -8,6 +8,8 @@ from typing import Annotated, ClassVar, Literal
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
+from Security.services.message_services.message_service import MessageKey
+
 Relation = Literal["Before T", "After T"]
 
 
@@ -16,6 +18,20 @@ def validate_key(value: str) -> str:
     if len(raw) != 32 or b64encode(raw).decode("ascii") != value:
         raise ValueError("Expected a canonical Base64 encoding of 32 bytes.")
     return value
+
+
+def encode_message_key(material: MessageKey) -> str:
+    return "v1." + b64encode(material.key + material.nonce).decode("ascii")
+
+
+def decode_message_key(value: str) -> MessageKey:
+    if not value.startswith("v1.") or len(value) != 43:
+        raise ValueError("Invalid message key format.")
+    raw = b64decode(value[3:], validate=True)
+    material = MessageKey(raw[:16], raw[16:])
+    if len(raw) != 28 or encode_message_key(material) != value:
+        raise ValueError("Invalid message key format.")
+    return material
 
 
 Binary32 = Annotated[str, AfterValidator(validate_key)]

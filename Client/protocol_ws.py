@@ -6,6 +6,7 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
 from json import dumps, loads
+from logging import INFO, getLogger
 from re import compile, fullmatch
 from threading import Thread
 from typing import cast
@@ -19,6 +20,8 @@ from .protocol_registration import ProtocolRegistration, renew_registration
 
 _VERSION = 1
 _LOCAL_ORIGIN = compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?")
+_LOGGER = getLogger("6200.protocol.listener")
+_LOGGER.setLevel(INFO)  # WebSocket frame debug logs can contain demo message keys.
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +155,7 @@ def listen_protocol(
         async with serve(
             observe, settings.host, settings.port, max_size=1024, max_queue=4,
             origins=[None, _LOCAL_ORIGIN], open_timeout=1, close_timeout=1, compression=None,
+            logger=_LOGGER,
         ) as server:
             endpoint = cast(tuple[str, int] | tuple[str, int, int, int], server.sockets[0].getsockname())
             ready.set_result(endpoint[1])

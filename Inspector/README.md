@@ -76,6 +76,21 @@ The feed starts at that snapshot and streams new events. The page keeps up to
 when available. When the roster is missing, the receiver cards show the receipts
 observed so far. The key, nonce, and chain display values are synthetic.
 
+For a throwaway run that tests individual message keys, also export
+`DEMO_MESSAGE_KEYS_ENABLED=true` before launching Compose. In `/visual`,
+select an observed message and click **Copy message key**. The value is a
+`v1.` prefix followed by standard Base64 encoding of the 16-byte AES key and
+the 12-byte effective nonce. The copy button appears when the live feed has
+observed a successful send or receive with key capture enabled.
+
+Paste a capture into the transcript inspector and click **Inspect transcript**.
+On a ciphertext row, paste the copied value in **Message key** and click
+**Try key**. A capture from the same epoch can authenticate the message even
+after the capturing client has consumed its generation. The row displays
+verified plaintext only after its sender signature passes. A different
+epoch reports **Missing capture context**. Keep copied values in memory and
+clear the clipboard after use, including clipboard history if enabled.
+
 ## Development and verification
 
 The browser application and its Nginx configuration live in `Inspector/frontend/`.

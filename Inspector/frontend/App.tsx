@@ -6,6 +6,7 @@ type Capture = { group_id: string; group_name: string; user_id: string; display_
 type Row = { transcript_index: number; epoch: number | null; relation: string; result: string;
   plaintext: string | null; ciphertext: string | null };
 type Report = { capture: Capture; rows: Row[] };
+type KeyResult = { result: string; plaintext: string | null };
 
 export function App() {
   const live = /^\/visual\/?$/.test(window.location.pathname);
@@ -21,14 +22,15 @@ export function App() {
 
 function TranscriptInspector() {
   const [json, setJson] = useState("");
-  const [report, setReport] = useState<Report | null>(null);
+  const [inspection, setInspection] = useState<{report: Report; captureJson: string} | null>(null);
+  const report = inspection?.report;
   const [focus, setFocus] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function inspect() {
     setBusy(true);
-    setReport(null);
+    setInspection(null);
     setFocus(null);
     setError("");
     try {
@@ -36,7 +38,7 @@ function TranscriptInspector() {
         headers: {"Content-Type": "application/json"}, body: json});
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Check the capture and try again.");
-      setReport(data);
+      setInspection({report: data, captureJson: json});
     } catch (err) {
       setError(err instanceof TypeError || err instanceof SyntaxError
         ? "Could not read the inspector response. Check that the inspector is running."
@@ -50,19 +52,55 @@ function TranscriptInspector() {
       <button disabled={busy || !json.trim()} onClick={inspect}>Inspect transcript</button></section>
     {busy && <p role="status">Inspecting transcript…</p>}
     {error && <p role="alert">{error}</p>}
-    {report && <section><h2>{report.capture.group_name}</h2>
+    {inspection && report && <section><h2>{report.capture.group_name}</h2>
       <p>Group {report.capture.group_id} · Captured by {report.capture.display_name} ({report.capture.user_id})
         {" · "}Epoch {report.capture.applied_epoch} · T at #{report.capture.last_transcript_index}</p>
       {report.rows.length === 0 ? <p>No messages have been archived in this group.</p> :
         <div className="scroll"><table><thead><tr>
           {["Index", "Epoch", "Boundary", "Result", "Message"].map(label => <th key={label}>{label}</th>)}
-        </tr></thead><tbody>{report.rows.map(row => <tr key={row.transcript_index}
-          className={focus === row.transcript_index ? "focused" : ""}
-          onClick={() => setFocus(row.transcript_index)}>
-          <td><button aria-pressed={focus === row.transcript_index}>#{row.transcript_index}</button></td>
-          <td>{row.epoch ?? "Unknown"}</td><td>{row.relation}</td><td>{row.result}</td>
-          <td><strong>{row.result === "Decrypted" ? "Verified plaintext" : "Original ciphertext"}</strong>
-            <div className="message">{row.plaintext ?? row.ciphertext ?? "Unavailable in archive"}</div></td>
-        </tr>)}</tbody></table></div>}</section>}
+        </tr></thead><tbody>{report.rows.map(row => <TranscriptRow key={row.transcript_index}
+          row={row} focused={focus === row.transcript_index} captureJson={inspection.captureJson}
+          onFocus={() => setFocus(row.transcript_index)}/>)}</tbody></table></div>}</section>}
   </main>;
+}
+
+function TranscriptRow({row, focused, captureJson, onFocus}: {
+  row: Row; focused: boolean; captureJson: string; onFocus: () => void;
+}) {
+  const [key, setKey] = useState("");
+  const [attempt, setAttempt] = useState<KeyResult | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function tryKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setAttempt(null);
+    setKey("");
+    try {
+      const response = await fetch("/inspector/attempt-key", {method: "POST", cache: "no-store",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+          capture: JSON.parse(captureJson), transcript_index: row.transcript_index, message_key: key,
+        })});
+      const data = await response.json();
+      setAttempt(response.ok ? data : {result: data.detail || "Could not check the message key.", plaintext: null});
+    } catch {
+      setAttempt({result: "Could not check the message key.", plaintext: null});
+    } finally { setBusy(false); }
+  }
+
+  const result = attempt?.result ?? row.result;
+  const plaintext = attempt ? attempt.plaintext : row.plaintext;
+  return <tr className={focused ? "focused" : ""} onClick={onFocus}>
+    <td><button aria-pressed={focused}>#{row.transcript_index}</button></td>
+    <td>{row.epoch ?? "Unknown"}</td><td>{row.relation}</td>
+    <td aria-live="polite">{busy ? "Checking message key…" : result}</td>
+    <td><strong>{result === "Decrypted" ? "Verified plaintext" : "Original ciphertext"}</strong>
+      <div className="message">{plaintext ?? row.ciphertext ?? "Unavailable in archive"}</div>
+      {typeof row.ciphertext === "string" && <form className="message-key-form" onSubmit={tryKey}>
+        <label>Message key<input type="password" autoComplete="off" spellCheck={false}
+          value={key} disabled={busy} onChange={event => setKey(event.target.value)}/></label>
+        <button disabled={busy || !key}>Try key</button>
+      </form>}
+    </td>
+  </tr>;
 }

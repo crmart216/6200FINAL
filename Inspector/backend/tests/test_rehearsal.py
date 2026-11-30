@@ -1,7 +1,7 @@
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager
 from pathlib import Path
-from Inspector.backend.contracts import InspectionResponse
+from Inspector.backend.contracts import InspectionResponse, MessageKeyResult
 """Rehearse against both real FastAPI apps with fresh client stores and a disposable archive."""
 from typing import cast
 import os
@@ -17,8 +17,10 @@ from fastapi.testclient import TestClient
 from Client.api_client import ApiClient
 from Client.client_backend import ClientBackend
 from Client.identity import IdentityService
+from Client.protocol_events import ProtocolFeed
 from Client.signup_frontend import SignupFrontend, SignupWorker
 from Client.state_store import ClientStateStore
+from Inspector.backend.capture import DemoCapture
 from Inspector.backend.service import Inspector, create_app
 from Server.tests.test_public_registration import client as client, engine as engine
 
@@ -70,13 +72,14 @@ def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.
                                                     headers={"X-Demo-Key": key}))
         inspector = Inspector(upstream)
         browser = stack.enter_context(TestClient(create_app(inspector), base_url="http://localhost"))
+        feed = ProtocolFeed(capture_message_keys=True)
         clients: list[ClientBackend] = []
         stores: list[ClientStateStore] = []
         for name in ("Alice", "Bob"):
             store = stack.enter_context(closing(ClientStateStore(tmp_path / name)))
             api = stack.enter_context(closing(ApiClient("http://demo", transport=transport)))
             backend = ClientBackend(store, IdentityService(), api, f"ws://{name.lower()}:8765",
-                                    demo_capture=True)
+                                    demo_capture=True, protocol_feed=feed if name == "Alice" else None)
             _ = backend.register(name)
             clients.append(backend)
             stores.append(store)
@@ -123,6 +126,25 @@ def test_live_rehearsal(client: TestClient, tmp_path: Path, monkeypatch: pytest.
         assert [r.relation for r in data.rows] == ["Before T"] * 7 + ["After T"] * 2
         for _ in range(2):
             assert InspectionResponse.model_validate_json(browser.post("/inspector/attempt", content=body).content).rows == data.rows
+        consumed, _ = bob.capture_chat(gid)
+        _, events = feed.after(0, gid)
+        assert events is not None
+        token = next(event.get("demo_message_key") for event in events
+                     if event["type"] == "message_sent" and event["transcript_index"] == 8)
+        assert token is not None
+        consumed_report = InspectionResponse.model_validate_json(browser.post("/inspector/attempt", content=consumed).content)
+        assert consumed_report.rows[7].ciphertext == archive[7]["ciphertext"]
+        context = DemoCapture.model_validate_json(consumed).model_dump(mode="json")
+        for index, expected in (
+            (8, MessageKeyResult(result="Decrypted", plaintext="8")),
+            (9, MessageKeyResult(result="Authentication failed")),
+            (7, MessageKeyResult(result="Missing capture context")),
+        ):
+            checked = browser.post("/inspector/attempt-key", json={
+                "capture": context, "transcript_index": index, "message_key": token,
+            })
+            assert checked.status_code == 200
+            assert MessageKeyResult.model_validate_json(checked.content) == expected
         assert saved == [s.chat_snapshot(gid, epoch) for s in stores]
         assert upstream.get(archive_url).json() == archive
         assert set(demo_reads) == {("GET", "/api/groups/"), ("GET", f"/api/groups/{gid}/messages")}

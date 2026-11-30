@@ -48,7 +48,9 @@ def _run_real(
 ) -> None:
     hints = SyncHints()
     demo = environ.get("DEMO_CAPTURE_ENABLED", "").lower() == "true"
-    feed = ProtocolFeed() if protocol_settings is not None else None
+    feed = ProtocolFeed(capture_message_keys=(
+        environ.get("DEMO_MESSAGE_KEYS_ENABLED", "").lower() == "true"
+    )) if protocol_settings is not None else None
     registration = ProtocolRegistration.from_env(environ, display_name) if feed is not None else None
     with listen(hints, bind_host, bind_port, path):
         worker = SignupWorker(

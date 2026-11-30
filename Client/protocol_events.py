@@ -6,8 +6,11 @@ from hashlib import sha256
 from itertools import islice, zip_longest
 from json import dumps
 from threading import Lock
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
+
+from Inspector.backend.capture import encode_message_key
+from Security.services.message_services.message_service import MessageKey
 
 from .models.membership import LeafRoster
 from .protocol_snapshot import ProtocolSnapshot, SnapshotNode
@@ -35,6 +38,7 @@ class MessageEvent(TypedDict):
     generation: int | None
     transcript_index: int | None
     trace: DerivationTrace | None
+    demo_message_key: NotRequired[str]
 
 
 class MembershipChange(TypedDict):
@@ -66,6 +70,7 @@ def _sample(label: str, group_id: str, epoch: int, leaf: int, generation: int,
 def message_event(
     kind: Literal["message_sent", "message_received"], group_id: str, message_id: UUID,
     epoch: int, leaf: int | None, generation: int | None, index: int | None,
+    material: MessageKey | None = None,
 ) -> MessageEvent:
     mid = str(message_id)
     trace: DerivationTrace | None = None
@@ -78,8 +83,11 @@ def message_event(
             "next_chain": {"generation": generation + 1,
                            "value": _sample("chain", group_id, epoch, leaf, generation + 1)},
         }
-    return {"type": kind, "group_id": group_id, "message_id": mid, "epoch": epoch,
-            "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": trace}
+    event: MessageEvent = {"type": kind, "group_id": group_id, "message_id": mid, "epoch": epoch,
+                           "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": trace}
+    if material is not None:
+        event["demo_message_key"] = encode_message_key(material)
+    return event
 
 
 def _public_nodes(snapshot: ProtocolSnapshot) -> dict[int, tuple[int | str | None, ...]]:
@@ -120,12 +128,13 @@ class SnapshotStart:
 class ProtocolFeed:
     """One client's bounded event ring. Network I/O never holds its lock."""
 
-    def __init__(self, capacity: int = 64) -> None:
+    def __init__(self, capacity: int = 64, *, capture_message_keys: bool = False) -> None:
         if capacity < 1:
             raise ValueError("Protocol feed capacity must be positive.")
         self._events: deque[ProtocolEvent] = deque(maxlen=capacity)
         self._cursor: int = 0
         self._lock: Lock = Lock()
+        self.capture_message_keys: bool = capture_message_keys
 
     def publish(self, event: ProtocolEvent) -> None:
         with self._lock:

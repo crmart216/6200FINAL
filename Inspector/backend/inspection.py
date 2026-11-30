@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from Security.models.group_models.group_state import SenderRatchet
 from Security.models.key_models.protocols.application_message import ApplicationMessage
-from Security.services.message_services.message_service import MessageService, MissingSenderGeneration
-from .contracts import DemoEnvelope, InspectionResponse, InspectionRow
+from Security.services.message_services.message_service import MessageKey, MessageService, MissingSenderGeneration
+from .contracts import DemoEnvelope, InspectionResponse, InspectionRow, MessageKeyResult
 from .capture import DemoCapture
 
 
@@ -17,6 +17,38 @@ class ArchiveEntry(BaseModel):
     ciphertext: str | None = None
     epoch: int | None = None
     message_id: UUID | None = None
+
+
+def _packet(envelope: DemoEnvelope) -> ApplicationMessage:
+    return ApplicationMessage(envelope.group_id, envelope.epoch, envelope.encrypted_sender_data, envelope.ciphertext)
+
+
+def try_message_key(capture: DemoCapture, item: object, material: MessageKey) -> MessageKeyResult:
+    meta = capture.metadata
+    entry = ArchiveEntry.model_validate(item)
+    if entry.epoch is None or entry.epoch != meta.applied_epoch:
+        return MessageKeyResult(result="Missing capture context")
+    try:
+        envelope = DemoEnvelope.model_validate(item)
+    except ValidationError:
+        return MessageKeyResult(result="Could not test")
+    if envelope.group_id != meta.group_id:
+        return MessageKeyResult(result="Authentication failed")
+
+    def signing_key(leaf: int) -> bytes:
+        member = capture.leaves[leaf] if leaf < len(capture.leaves) else None
+        if member is None:
+            raise KeyError(leaf)
+        return b64decode(member.public_signing_key)
+
+    try:
+        plaintext = MessageService().open_with_message_key(
+            _packet(envelope), b64decode(capture.epoch_transcript_hash),
+            b64decode(capture.sender_data_secret), signing_key, material,
+        )
+    except (InvalidTag, InvalidSignature, KeyError, ValueError):
+        return MessageKeyResult(result="Authentication failed")
+    return MessageKeyResult(result="Decrypted", plaintext=plaintext)
 
 
 def inspect(capture: DemoCapture, archive: Sequence[object]) -> InspectionResponse:
@@ -47,9 +79,7 @@ def inspect(capture: DemoCapture, archive: Sequence[object]) -> InspectionRespon
         except ValidationError:
             continue
         if envelope.group_id == meta.group_id and envelope.ciphertext and envelope.encrypted_sender_data:
-            packet = ApplicationMessage(envelope.group_id, envelope.epoch, envelope.encrypted_sender_data,
-                                        envelope.ciphertext)
-            pending.append((number, packet))
+            pending.append((number, _packet(envelope)))
 
     # Archive order may differ from sender generation order. Retry only gaps
     # when another verified envelope advanced a chain in the previous pass.

@@ -35,6 +35,14 @@ class RatchetStep:
     next_ratchet: SenderRatchet
 
 
+@dataclass(frozen=True, repr=False)
+class MessageKey:
+    """The AES-GCM key and effective nonce used by one application message."""
+
+    key: bytes
+    nonce: bytes
+
+
 """Protect application messages within a group epoch. Sending signs the text and
 encrypts both the signed payload and its sender metadata. Receiving checks the
 group, epoch, sender generation and signature before advancing that sender’s ratchet
@@ -78,7 +86,8 @@ class MessageService:
             return tuple(chains)
 
     def encrypt(
-        self, sender: User, state: GroupState, plaintext: str
+        self, sender: User, state: GroupState, plaintext: str, *,
+        capture_key: Callable[[MessageKey], None] | None = None,
     ) -> ApplicationMessage:
         """Sign and encrypt the sender’s plaintext using its group state, advance its local ratchet, and return an application message."""
         state, secrets = self._require_state(state)
@@ -101,9 +110,8 @@ class MessageService:
             aad = context + metadata
             signature = sender.signing_key.sign(_SIGNATURE_LABEL + aad + payload)
 
-            ciphertext = AESGCM(step.message_key).encrypt(
-                self._nonce(step.nonce, guard), signature + payload, aad
-            )
+            nonce = self._nonce(step.nonce, guard)
+            ciphertext = AESGCM(step.message_key).encrypt(nonce, signature + payload, aad)
             metadata_key, metadata_nonce = self._sender_data(secrets.sender_data_secret, ciphertext)
             encrypted_metadata = AESGCM(metadata_key).encrypt(
                 metadata_nonce, metadata, context
@@ -116,12 +124,17 @@ class MessageService:
                 ciphertext=ciphertext,
             )
             state.set_sender_ratchet(leaf_index, step.next_ratchet)
+            if capture_key is not None:
+                capture_key(MessageKey(step.message_key, nonce))
             return message
 
     def decrypt(self, state: GroupState, message: ApplicationMessage) -> str:
         return self.decrypt_with_sender(state, message)[1]
 
-    def decrypt_with_sender(self, state: GroupState, message: ApplicationMessage) -> tuple[int, str]:
+    def decrypt_with_sender(
+        self, state: GroupState, message: ApplicationMessage, *,
+        capture_key: Callable[[MessageKey], None] | None = None,
+    ) -> tuple[int, str]:
         """Use the recipient’s group state to decrypt and verify the application message, advance the sender’s receive ratchet, and return decoded text."""
         state, secrets = self._require_state(state)
         if (message.group_id, message.epoch) != (state.group_id, state.epoch):
@@ -135,16 +148,42 @@ class MessageService:
 
         with _RATCHET_LOCK:
             leaf, plaintext, next_chain = self.open_envelope(
-                message, state.transcript_hash, secrets.sender_data_secret, sender
+                message, state.transcript_hash, secrets.sender_data_secret, sender, capture_key=capture_key,
             )
             state.set_sender_ratchet(leaf, next_chain)
             return leaf, plaintext
 
     def open_envelope(
         self, message: ApplicationMessage, transcript_hash: bytes, sender_data_secret: bytes,
-        sender: Callable[[int], tuple[bytes, SenderRatchet]],
+        sender: Callable[[int], tuple[bytes, SenderRatchet]], *,
+        capture_key: Callable[[MessageKey], None] | None = None,
     ) -> tuple[int, str, SenderRatchet]:
         """Authenticate one envelope, returning the next chain only after verification."""
+        leaf, generation, guard, aad = self._open_sender_data(message, transcript_hash, sender_data_secret)
+        public_key, ratchet = sender(leaf)
+        if generation > ratchet.next_generation:
+            raise MissingSenderGeneration("Message is replayed or out of order.")
+        if generation < ratchet.next_generation:
+            raise ValueError("Message is replayed or out of order.")
+
+        step = self.advance_ratchet(ratchet)
+        nonce = self._nonce(step.nonce, guard)
+        plaintext = self._open_payload(message, aad, public_key, step.message_key, nonce)
+        if capture_key is not None:
+            capture_key(MessageKey(step.message_key, nonce))
+        return leaf, plaintext, step.next_ratchet
+
+    def open_with_message_key(
+        self, message: ApplicationMessage, transcript_hash: bytes, sender_data_secret: bytes,
+        signing_key: Callable[[int], bytes], material: MessageKey,
+    ) -> str:
+        """Authenticate an archived envelope using supplied material and epoch context."""
+        leaf, _, _, aad = self._open_sender_data(message, transcript_hash, sender_data_secret)
+        return self._open_payload(message, aad, signing_key(leaf), material.key, material.nonce)
+
+    def _open_sender_data(
+        self, message: ApplicationMessage, transcript_hash: bytes, sender_data_secret: bytes,
+    ) -> tuple[int, int, bytes, bytes]:
         context = self._application_context(message.group_id, message.epoch, transcript_hash)
         metadata_key, metadata_nonce = self._sender_data(sender_data_secret, message.ciphertext)
         metadata = AESGCM(metadata_key).decrypt(metadata_nonce, message.encrypted_sender_data, context)
@@ -152,18 +191,17 @@ class MessageService:
             raise ValueError("Invalid sender metadata length.")
         leaf = int.from_bytes(metadata[:4], "big")
         generation = int.from_bytes(metadata[4:8], "big")
-        public_key, ratchet = sender(leaf)
-        if generation > ratchet.next_generation:
-            raise MissingSenderGeneration("Message is replayed or out of order.")
-        if generation < ratchet.next_generation:
-            raise ValueError("Message is replayed or out of order.")
+        guard = metadata[8:]
+        return leaf, generation, guard, context + metadata
 
-        aad = context + metadata
-        step = self.advance_ratchet(ratchet)
-        signed = AESGCM(step.message_key).decrypt(self._nonce(step.nonce, metadata[8:]), message.ciphertext, aad)
+    @staticmethod
+    def _open_payload(
+        message: ApplicationMessage, aad: bytes, public_key: bytes, message_key: bytes, nonce: bytes,
+    ) -> str:
+        signed = AESGCM(message_key).decrypt(nonce, message.ciphertext, aad)
         signature, payload = signed[:64], signed[64:]
         Ed25519PublicKey.from_public_bytes(public_key).verify(signature, _SIGNATURE_LABEL + aad + payload)
-        return leaf, payload.decode("utf-8"), step.next_ratchet
+        return payload.decode("utf-8")
 
     def _ratchet(
         self,

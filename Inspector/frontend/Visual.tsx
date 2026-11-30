@@ -118,6 +118,24 @@ function receiptStatus(peers: Peer[], member: string, epoch: number) {
   return "Receipt status unknown";
 }
 
+function CopyMessageKey({value}: {value: string}) {
+  const [status, setStatus] = useState("");
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus("Message key copied.");
+    } catch {
+      setStatus("Could not copy the message key.");
+    }
+  }
+
+  return <div>
+    <button onClick={copy}>Copy message key</button>
+    {status && <span role="status"> {status}</span>}
+  </div>;
+}
+
 function MessageCards({message, peers, names}: {message: MessageTrace; peers: Peer[]; names: Map<string, string>}) {
   const {frame, sent, receipts, roster} = message;
   const senderLeaf = frame.sender_leaf ?? [...receipts.values()].find(item => item.frame.sender_leaf !== null)?.frame.sender_leaf;
@@ -126,8 +144,11 @@ function MessageCards({message, peers, names}: {message: MessageTrace; peers: Pe
   const receivers = new Set(eligible ? roster.values() : receipts.keys());
   if (sender !== undefined) receivers.delete(sender);
   const senderKey = sent?.frame.trace?.message_key;
+  const demoKey = sent?.frame.demo_message_key
+    ?? [...receipts.values()].find(item => item.frame.demo_message_key)?.frame.demo_message_key;
 
   return <>
+    {demoKey && <CopyMessageKey key={message.key} value={demoKey}/>}
     {!roster && <p>Roster unavailable for epoch {frame.epoch}. Showing observed receivers.</p>}
     {roster && !eligible && <p>Sender identity unavailable for this message. Showing observed receivers.</p>}
     <div className="visual-trace-grid">

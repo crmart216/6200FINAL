@@ -121,6 +121,26 @@ it("opens /visual directly and links back to the transcript inspector", async ()
   expect(screen.queryByLabelText("Demo capture JSON")).toBeNull();
 });
 
+it("copies the real key for the selected message when a sender or receiver supplies it", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", {clipboard: {writeText}});
+  const {alice, bob} = await start();
+  act(() => alice.frame("alice", 2, message("message_sent", "one")));
+  expect(screen.queryByRole("button", {name: "Copy message key"})).toBeNull();
+  const first = "v1." + btoa("1".repeat(28));
+  const second = "v1." + btoa("2".repeat(28));
+  act(() => {
+    bob.frame("bob", 2, {...message("message_received", "one"), demo_message_key: first});
+    alice.frame("alice", 3, {...message("message_sent", "two"), transcript_index: 2, demo_message_key: second});
+  });
+  await act(async () => { fireEvent.click(screen.getByRole("button", {name: "Copy message key"})); });
+  expect(writeText).toHaveBeenLastCalledWith(second);
+  const option = screen.getByRole("option", {name: "#1 · Epoch 1"}) as HTMLOptionElement;
+  fireEvent.change(screen.getByLabelText("Message"), {target: {value: option.value}});
+  await act(async () => { fireEvent.click(screen.getByRole("button", {name: "Copy message key"})); });
+  expect(writeText).toHaveBeenLastCalledWith(first);
+});
+
 it("subscribes by group, filters nonmembers, and keeps healthy sockets through polls", async () => {
   vi.useFakeTimers();
   const {alice, bob} = await start();

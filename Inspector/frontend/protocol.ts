@@ -11,6 +11,7 @@ type Envelope = {version: 1; stream_id: string; sequence: number};
 export type Message = Envelope & {
   type: "message_sent" | "message_received"; group_id: string; message_id: string; epoch: number;
   sender_leaf: number | null; generation: number | null; transcript_index: number | null; trace: Trace | null;
+  demo_message_key?: string;
 };
 type Epoch = Envelope & {
   type: "epoch_applied"; group_id: string; previous_epoch: number | null; epoch: number;
@@ -58,6 +59,7 @@ export function parseFrame(data: unknown): Frame | null {
     case "message_received":
       return string(frame.group_id) && string(frame.message_id) && counter(frame.epoch)
         && numberOrNull(frame.sender_leaf) && numberOrNull(frame.generation) && numberOrNull(frame.transcript_index)
+        && (frame.demo_message_key === undefined || string(frame.demo_message_key))
         && (frame.trace === null || trace(frame.trace)) ? frame as Frame : null;
     default:
       return null;

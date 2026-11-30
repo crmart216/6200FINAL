@@ -2,9 +2,9 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .capture import Metadata, Relation
+from .capture import CaptureModel, DemoCapture, Metadata, Relation
 from Server.schemas.archived_message_response import ArchivedMessageResponse
 
 
@@ -29,3 +29,14 @@ class InspectionRow(BaseModel):
 class InspectionResponse(BaseModel):
     capture: Metadata
     rows: list[InspectionRow]
+
+
+class MessageKeyRequest(CaptureModel):
+    capture: DemoCapture = Field(repr=False)
+    transcript_index: int = Field(gt=0)
+    message_key: object = Field(repr=False)
+
+
+class MessageKeyResult(BaseModel):
+    result: Literal["Decrypted", "Missing capture context", "Authentication failed", "Could not test"]
+    plaintext: str | None = None

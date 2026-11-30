@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hmac import compare_digest
+from logging import INFO, getLogger
 from time import monotonic
 from typing import ClassVar, cast, final
 
@@ -14,6 +15,8 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
 _FEED_PATH = "/inspector/protocol/feed"
+_LOGGER = getLogger("6200.protocol.relay")
+_LOGGER.setLevel(INFO)  # WebSocket frame debug logs can contain demo message keys.
 
 
 class Registration(BaseModel):
@@ -124,7 +127,8 @@ def protocol_routes(directory: ProtocolDirectory) -> APIRouter:
         accepted = False
         code = 1011
         try:
-            async with connect(upstream_url, proxy=None, open_timeout=2, close_timeout=1) as upstream:
+            async with connect(upstream_url, proxy=None, open_timeout=2, close_timeout=1,
+                               logger=_LOGGER) as upstream:
                 await browser.accept()
                 accepted = True
                 await _relay(browser, upstream)
