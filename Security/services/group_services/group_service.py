@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
@@ -73,6 +73,8 @@ class GroupService:
         state: ManagedGroupState,
         invitee: PublicKeyPackage,
         expected: TrustedIdentity,
+        *,
+        capture_root: Callable[[bytes], None] | None = None,
     ) -> AddMemberResult:
         """Verify the invitee package against the expected identity and return the committer’s signed Add Commit, Welcome and next state from the supplied state."""
         sender = state.own_leaf_index
@@ -110,13 +112,14 @@ class GroupService:
         )
         roster = (*state.member_signing_keys, invitee.signing_public_key)
         next_state = self._finish(
-            state, tree, commit, roster, built.secrets, secrets, body
+            state, tree, commit, roster, built.secrets, secrets, body, capture_root
         )
         welcome = self._welcomes.build_welcome(committer, invitee, next_state, seed)
         return AddMemberResult(commit, welcome, next_state)
 
     def rotate_epoch(
-        self, committer: User, state: ManagedGroupState
+        self, committer: User, state: ManagedGroupState, *,
+        capture_root: Callable[[bytes], None] | None = None,
     ) -> EpochRotationResult:
         """Stage a signed key refresh without changing the membership roster."""
         sender = state.own_leaf_index
@@ -151,7 +154,7 @@ class GroupService:
                          signature=signing_key.sign(body + tag))
         next_state = self._finish(
             state, tree, commit, state.member_signing_keys,
-            built.secrets, secrets, body,
+            built.secrets, secrets, body, capture_root,
         )
         return EpochRotationResult(commit=commit, state=next_state)
 
@@ -160,6 +163,8 @@ class GroupService:
         committer: User,
         state: ManagedGroupState,
         target_leaf_index: int,
+        *,
+        capture_root: Callable[[bytes], None] | None = None,
     ) -> RemoveMemberResult:
         """Use the founder and current state to remove the target leaf index and return the signed Remove Commit and staged next state."""
         sender = state.own_leaf_index
@@ -205,7 +210,7 @@ class GroupService:
         )
 
         next_state = self._finish(
-            state, tree, commit, roster, built.secrets, secrets, body
+            state, tree, commit, roster, built.secrets, secrets, body, capture_root
         )
         return RemoveMemberResult(commit=commit, state=next_state)
 
@@ -233,6 +238,8 @@ class GroupService:
         self,
         state: ManagedGroupState,
         commit: Commit,
+        *,
+        capture_root: Callable[[bytes], None] | None = None,
     ) -> ManagedGroupState:
         """Verify a remote membership Commit against the current state and return the continuing member’s next group state."""
         if not isinstance(commit, SignedCommit):
@@ -302,7 +309,7 @@ class GroupService:
         if not compare_digest(commit.confirmation_tag, expected_tag):
             raise ValueError("Commit confirmation failed.")
 
-        return self._finish(state, tree, commit, roster, update, secrets, body)
+        return self._finish(state, tree, commit, roster, update, secrets, body, capture_root)
 
     def accept_welcome(
         self, user: User, welcome: Welcome, *, expected_inviter: TrustedIdentity
@@ -334,6 +341,7 @@ class GroupService:
         update: TreeUpdateSecrets,
         secrets: EpochSecrets,
         body: bytes,
+        capture_root: Callable[[bytes], None] | None,
     ) -> ManagedGroupState:
         """Apply the signed Commit to the staged tree and combine the prior state, roster, update keys, epoch secrets and encoded body into the next managed state."""
         nodes = {node.node_index: node for node in self._nodes(tree)}
@@ -351,7 +359,7 @@ class GroupService:
         }
         keys.update(update.private_tree_keys)
 
-        return ManagedGroupState(
+        updated = ManagedGroupState(
             group_id=state.group_id,
             title=state.title,
             epoch=state.epoch + 1,
@@ -362,6 +370,9 @@ class GroupService:
             member_signing_keys=roster,
             transcript_hash=sha256(body + commit.confirmation_tag).digest(),
         )
+        if capture_root is not None and update.root_path_secret is not None:
+            capture_root(update.root_path_secret)
+        return updated
 
     @staticmethod
     def _nodes(tree: RatchetTree) -> Iterator[TreeNode]:

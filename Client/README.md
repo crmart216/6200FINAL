@@ -88,7 +88,7 @@ process environment.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ENABLE_DEMO` | `false` | Set to `true` to enable the listener, demo capture, and real message-key capture. Case and surrounding whitespace are ignored. |
+| `ENABLE_DEMO` | `false` | Set to `true` to enable the listener, demo capture, and live derivation traces. Case and surrounding whitespace are ignored. |
 | `DEMO_KEY` | Empty | Required when the demo is enabled. Use the same key as the API and Inspector backend. |
 | `DEMO_PROTOCOL_WS_BIND_HOST` | `127.0.0.1` | Listener bind host. Use loopback for local observation. |
 | `DEMO_PROTOCOL_WS_BIND_PORT` | `8767` | Listener bind port, from 1 through 65535. Give each client a distinct port on the same host. |
@@ -141,8 +141,11 @@ Resubscribing on an open connection continues its sequence.
 Each client retains the latest 64 events across its groups in memory.
 If a subscriber falls behind that buffer, the listener sends an error
 with code `event_gap` and clears the subscription. Subscribe again for a
-fresh snapshot, including after reconnecting. The feed resumes from the
-new snapshot and has no historical replay. Socket writes run independently
+fresh snapshot, including after reconnecting. In demo mode the snapshot reply
+includes `recent_messages`, an array of retained send and receive event
+payloads for the snapshot's client, group, and epoch, in observation order.
+These entries omit `version`, `stream_id`, and `sequence`. Live event frames
+resume after the snapshot's event position. Socket writes run independently
 of chat processing.
 
 A `snapshot` reply adds the following fields under `snapshot`.
@@ -153,6 +156,26 @@ A `snapshot` reply adds the following fields under `snapshot`.
 | `epoch` | Locally applied epoch. |
 | `root_id` | Root node ID, or `null` for an empty tree. |
 | `nodes` | Tree nodes sorted by numeric node ID, with vacant leaf positions preserved. |
+| `epoch_trace` | Demo derivation data scoped to this snapshot's client, group, and epoch. |
+
+The demo snapshot and the snapshot inside an `epoch_applied` event use the same
+`epoch_trace` fields.
+
+| Field | Meaning |
+| --- | --- |
+| `root_path_secret` | Hex of the path secret used to derive the internal root node key during the Commit. It is `null` at founder creation, after Welcome, for a singleton update without an internal path, or when the observation was lost. |
+| `encryption_secret` | Hex of the applied epoch's key-schedule encryption secret, including after state restoration. It is `null` if unavailable. |
+| `sender_chains` | One entry per occupied leaf, in leaf order. Each has `sender_leaf`, `generation` (always `0`), `value` (hex of the initial chain), and `group_context` (hex of the exact application context bytes). Both values are `null` until initialization is observed in a successful message and while that observation is unavailable. |
+
+The root path secret, root public key, epoch seed, and epoch encryption secret
+are separate values. Welcome supplies the epoch seed. The generation-zero chain
+is derived directly from the epoch encryption secret using the application
+context and the sender's leaf index. The context is UTF-8 JSON containing the
+application label, group ID, epoch number, and transcript hash in hex. Chains
+initialize lazily when chat processes a sender's first message in the epoch.
+The feed captures that operation and does not derive chains to fill a snapshot.
+Restart and event eviction can leave historical fields unavailable even if the
+snapshot's generation counters show progress.
 
 Each node contains exactly these fields.
 
@@ -182,6 +205,7 @@ level, alongside the common frame fields.
 | Field | Meaning |
 | --- | --- |
 | `group_id`, `message_id` | String identifiers. Use the pair to correlate the send and receive across clients. |
+| `client_id` | Account ID of the observing client. |
 | `epoch` | Epoch that produced the message, including when a receipt arrives late. |
 | `sender_leaf`, `generation` | Zero-based sender leaf and the generation used, each `null` when unavailable. |
 | `transcript_index` | Archive position, or `null` if unavailable. |
@@ -190,14 +214,18 @@ level, alongside the common frame fields.
 
 Each chain object contains `generation` and a hex-encoded `value`. The
 input uses generation g and the output uses g+1. The AES-GCM key and
-effective nonce are hex-encoded separately. The feed carries the actual
-values used by the operation when `ENABLE_DEMO=true` and keeps the captured
-trace only in memory. A send recovered after restart can have a null trace
-because its captured step is gone. Earlier synthetic frames display as
-unavailable in the Inspector.
+effective nonce are hex-encoded separately. The trace includes
+`initial_chain_context` when this operation initialized the sender chain. In
+that case `input_chain` carries its generation-zero value and
+`initial_chain_context` carries the exact context bytes in hex. The feed keeps
+observations in bounded process memory. A send recovered after restart can
+have a null trace because its captured step is gone. A staged Commit resumed
+after restart can apply with a null root path secret. The later-state capture,
+chat storage, and archive formats carry no live derivation history.
 
 `message_sent` follows the first saved archive receipt, including a
-receipt recovered by retry or sync. `message_received` follows the
+receipt recovered by retry or sync. An outgoing chain initialization
+becomes visible with that event. `message_received` follows the
 authenticated decrypt and local commit. Failed processing and repeated
 receipt or transcript entries produce no additional success events.
 
@@ -206,6 +234,7 @@ An `epoch_applied` event adds these top-level fields.
 | Field | Meaning |
 | --- | --- |
 | `group_id` | Group whose local epoch changed. |
+| `client_id` | Account ID of the observing client. |
 | `previous_epoch`, `epoch` | Previous and newly applied epochs. The previous epoch is `null` on a first join. |
 | `snapshot` | Refreshed snapshot with tree and counters, or `null` if the client was removed. |
 | `changed_public_node_ids` | Sorted node IDs whose tree links or public key fingerprints changed, including inserted or removed nodes. `null` when either tree is unavailable. |
@@ -218,7 +247,7 @@ An `epoch_applied` event adds these top-level fields.
    to that group on both sockets.
 2. Send a message from Alice. Match Alice's `message_sent` to Bob's
    `message_received` using group and message IDs. Compare the epoch,
-   generation, and synthetic message key in both frames.
+   generation, and captured message key in both frames.
 3. Send six more messages from Alice to reach the seven-message limit.
    Pause Bob's client process before the seventh send if the two epoch
    updates are too close to see. Alice's seventh message still carries

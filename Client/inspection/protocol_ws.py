@@ -21,7 +21,7 @@ from .protocol_registration import ProtocolRegistration, renew_registration
 _VERSION = 1
 _LOCAL_ORIGIN = compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?")
 _LOGGER = getLogger("6200.protocol.listener")
-_LOGGER.setLevel(INFO)  # WebSocket frame debug logs can contain demo message keys.
+_LOGGER.setLevel(INFO)  # WebSocket frame debug logs can contain demo secrets.
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +131,10 @@ def listen_protocol(
                     except _RequestError as error:
                         await send({"type": "error", "code": error.code, "message": str(error)})
                     else:
-                        await send({"type": "snapshot", "snapshot": start.snapshot})
+                        payload: dict[str, object] = {"type": "snapshot", "snapshot": start.snapshot}
+                        if start.recent_messages is not None:
+                            payload["recent_messages"] = start.recent_messages
+                        await send(payload)
                         group_id, cursor = requested_group, start.cursor
 
                 if feed is not None and group_id is not None:

@@ -237,11 +237,13 @@ class _SnapshotRequest:
         if self.response.set_running_or_notify_cancel():
             try:
                 snapshot = backend.protocol_snapshot(self.group_id)
-                cursor = feed.cursor() if feed is not None else 0
+                start = None if snapshot is None else (
+                    feed.start(snapshot) if feed is not None else SnapshotStart(snapshot, 0)
+                )
             except Exception as error:
                 self.response.set_exception(error)
             else:
-                self.response.set_result(SnapshotStart(snapshot, cursor) if snapshot is not None else None)
+                self.response.set_result(start)
 
 
 class SignupWorker:

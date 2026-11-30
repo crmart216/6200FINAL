@@ -11,7 +11,7 @@ from Inspector.backend.capture import encode_message_key
 from Security.services.message_services.message_service import CapturedRatchetStep
 
 from ..models.groups.membership import LeafRoster
-from .protocol_snapshot import ProtocolSnapshot, SnapshotNode
+from .protocol_snapshot import ProtocolSnapshot, SenderChainInitialization, SnapshotNode
 
 
 class ChainValue(TypedDict):
@@ -25,11 +25,13 @@ class DerivationTrace(TypedDict):
     message_key: str
     effective_nonce: str
     next_chain: ChainValue
+    initial_chain_context: NotRequired[str]
 
 
 class MessageEvent(TypedDict):
     type: Literal["message_sent", "message_received"]
     group_id: str
+    client_id: str
     message_id: str
     epoch: int
     sender_leaf: int | None
@@ -48,6 +50,7 @@ class MembershipChange(TypedDict):
 class EpochEvent(TypedDict):
     type: Literal["epoch_applied"]
     group_id: str
+    client_id: str
     previous_epoch: int | None
     epoch: int
     snapshot: ProtocolSnapshot | None
@@ -61,11 +64,11 @@ type ProtocolEvent = MessageEvent | EpochEvent
 def message_event(
     kind: Literal["message_sent", "message_received"], group_id: str, message_id: UUID,
     epoch: int, leaf: int | None, generation: int | None, index: int | None,
-    captured: CapturedRatchetStep | None = None,
+    captured: CapturedRatchetStep | None = None, *, client_id: str,
 ) -> MessageEvent:
     event: MessageEvent = {
         "type": kind, "group_id": group_id, "message_id": str(message_id), "epoch": epoch,
-        "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": None,
+        "client_id": client_id, "sender_leaf": leaf, "generation": generation, "transcript_index": index, "trace": None,
     }
     if captured is not None:
         event["generation"] = captured.generation
@@ -76,6 +79,8 @@ def message_event(
             "effective_nonce": captured.message_key.nonce.hex(),
             "next_chain": {"generation": captured.next_generation, "value": captured.next_chain_secret.hex()},
         }
+        if captured.initial_chain_context is not None:
+            event["trace"]["initial_chain_context"] = captured.initial_chain_context.hex()
         event["demo_message_key"] = encode_message_key(captured.message_key)
     return event
 
@@ -90,7 +95,7 @@ def _public_nodes(snapshot: ProtocolSnapshot) -> dict[int, tuple[int | str | Non
 def epoch_event(
     group_id: str, previous_epoch: int | None, epoch: int,
     previous: ProtocolSnapshot | None, snapshot: ProtocolSnapshot | None,
-    previous_roster: LeafRoster | None, roster: LeafRoster,
+    previous_roster: LeafRoster | None, roster: LeafRoster, *, client_id: str,
 ) -> EpochEvent:
     changed_nodes = None
     if previous is not None and snapshot is not None:
@@ -104,15 +109,16 @@ def epoch_event(
             for leaf, (old, new) in enumerate(zip_longest(previous_roster, roster))
             if old != new
         ]
-    return {"type": "epoch_applied", "group_id": group_id, "previous_epoch": previous_epoch,
+    return {"type": "epoch_applied", "group_id": group_id, "client_id": client_id, "previous_epoch": previous_epoch,
             "epoch": epoch, "snapshot": snapshot, "changed_public_node_ids": changed_nodes,
             "membership_changes": membership_changes}
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class SnapshotStart:
     snapshot: ProtocolSnapshot
     cursor: int
+    recent_messages: tuple[MessageEvent, ...] | None = None
 
 
 class ProtocolFeed:
@@ -131,9 +137,42 @@ class ProtocolFeed:
             self._events.append(event)
             self._cursor += 1
 
-    def cursor(self) -> int:
+    def start(self, snapshot: ProtocolSnapshot) -> SnapshotStart:
+        """Pair a worker's applied state with observations retained at the stream handoff."""
+        trace = snapshot.get("epoch_trace")
         with self._lock:
-            return self._cursor
+            cursor = self._cursor
+            events = [
+                event for event in self._events
+                if event["group_id"] == snapshot["group"]["id"] and event["epoch"] == snapshot["epoch"]
+                and event["client_id"] == snapshot["client"]["id"]
+            ] if self.capture_ratchet_steps and trace is not None else []
+        if trace is None or not self.capture_ratchet_steps:
+            return SnapshotStart(snapshot, cursor)
+
+        root = trace["root_path_secret"]
+        messages: list[MessageEvent] = []
+        initial_chains: dict[int, tuple[str, str]] = {}
+        for event in events:
+            if event["type"] == "epoch_applied":
+                applied = event["snapshot"]
+                if applied is not None and "epoch_trace" in applied:
+                    root = applied["epoch_trace"]["root_path_secret"]
+                continue
+            messages.append(event)
+            step, leaf = event["trace"], event["sender_leaf"]
+            if step is not None and leaf is not None and "initial_chain_context" in step:
+                initial_chains[leaf] = step["input_chain"]["value"], step["initial_chain_context"]
+        chains: list[SenderChainInitialization] = []
+        for chain in trace["sender_chains"]:
+            observed = initial_chains.get(chain["sender_leaf"])
+            if observed is not None:
+                chain = chain.copy()
+                chain["value"], chain["group_context"] = observed
+            chains.append(chain)
+        updated = snapshot.copy()
+        updated["epoch_trace"] = {**trace, "root_path_secret": root, "sender_chains": chains}
+        return SnapshotStart(updated, cursor, tuple(messages))
 
     def after(self, cursor: int, group_id: str) -> tuple[int, list[ProtocolEvent] | None]:
         with self._lock:

@@ -58,6 +58,7 @@ class ClientBackend:
         )
 
         self._demo_capture: bool = demo_capture
+        self._capture_protocol_trace: bool = protocol_feed is not None and protocol_feed.capture_ratchet_steps
         self._chat: ChatService = ChatService(state_store, api_client, self._membership, protocol_feed)
         self._membership.before_advance = self._chat.drain_closed_epoch
 
@@ -166,7 +167,7 @@ class ClientBackend:
             if membership is not None and not membership.active:
                 return None
             state, roster = self._chat.applied_state_and_roster(identity, group_id)
-        return build_snapshot(state, roster, identity.profile)
+        return build_snapshot(state, roster, identity.profile, capture_trace=self._capture_protocol_trace)
 
     def chat_epoch(self, group_id: str) -> int:
         identity, _ = self._registered_identity()

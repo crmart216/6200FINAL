@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from json import dumps
 from secrets import token_bytes
@@ -34,10 +34,13 @@ class RatchetStep:
     nonce: bytes
     next_ratchet: SenderRatchet
 
-    def capture(self, ratchet: SenderRatchet, effective_nonce: bytes) -> "CapturedRatchetStep":
+    def capture(
+        self, ratchet: SenderRatchet, effective_nonce: bytes, initial_chain_context: bytes | None = None,
+    ) -> "CapturedRatchetStep":
         return CapturedRatchetStep(
             ratchet.chain_secret, ratchet.next_generation, MessageKey(self.message_key, effective_nonce),
             self.next_ratchet.chain_secret, self.next_ratchet.next_generation,
+            initial_chain_context,
         )
 
 
@@ -58,6 +61,7 @@ class CapturedRatchetStep:
     message_key: MessageKey
     next_chain_secret: bytes
     next_generation: int
+    initial_chain_context: bytes | None = None
 
 
 """Protect application messages within a group epoch. Sending signs the text and
@@ -119,6 +123,7 @@ class MessageService:
         with _RATCHET_LOCK:
             if state.rotation_due:
                 raise ValueError("Epoch rotation required before sending another message.")
+            initializing = capture_step is not None and state.get_sender_ratchet(leaf_index) is None
             ratchet = self._ratchet(state, secrets, context, leaf_index)
             step = self.advance_ratchet(ratchet)
 
@@ -142,7 +147,7 @@ class MessageService:
             )
             state.set_sender_ratchet(leaf_index, step.next_ratchet)
             if capture_step is not None:
-                capture_step(step.capture(ratchet, nonce))
+                capture_step(step.capture(ratchet, nonce, context if initializing else None))
             return message
 
     def decrypt(self, state: GroupState, message: ApplicationMessage) -> str:
@@ -164,9 +169,15 @@ class MessageService:
             return self._member_key(state, leaf), self._ratchet(state, secrets, context, leaf)
 
         with _RATCHET_LOCK:
+            captured: list[CapturedRatchetStep] | None = [] if capture_step is not None else None
             leaf, plaintext, next_chain = self.open_envelope(
-                message, state.transcript_hash, secrets.sender_data_secret, sender, capture_step=capture_step,
+                message, state.transcript_hash, secrets.sender_data_secret, sender,
+                capture_step=captured.append if captured is not None else None,
             )
+            initializing = captured is not None and state.get_sender_ratchet(leaf) is None
+            if capture_step is not None and captured is not None:
+                trace = captured[0]
+                capture_step(replace(trace, initial_chain_context=context) if initializing else trace)
             state.set_sender_ratchet(leaf, next_chain)
             return leaf, plaintext
 

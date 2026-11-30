@@ -1,28 +1,34 @@
 """Observe durable chat and membership operations through actual WebSockets."""
 
+from base64 import b64encode
 from collections.abc import Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 from queue import Queue
+from struct import pack
 from typing import cast
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 from websockets.sync.connection import Connection
 
 from Client.networking.api_client import ApiTransportError
 from Client.ui.chat_controls import ChatRequest, ChatResult
 from Client.backend.client_backend import ClientBackend
-from Client.inspection.protocol_events import DerivationTrace, ProtocolFeed, SnapshotStart
-from Client.inspection.protocol_snapshot import ProtocolSnapshot
+from Client.inspection.protocol_events import ChainValue, DerivationTrace, MessageEvent, ProtocolFeed, SnapshotStart
+from Client.inspection.protocol_snapshot import EpochTrace, ProtocolSnapshot
 from Client.inspection.protocol_ws import ProtocolWsSettings, listen_protocol
 from Client.ui.signup_frontend import MembershipRequest, SignupWorker
 from Client.tests.test_archive_chat import ChatRelay, joined
 from Client.tests.test_chat_live import wait_for_chat
+from Client.tests.test_membership import _accept  # pyright: ignore[reportPrivateUsage]
 from Client.tests.test_protocol_ws import _connect, _database_dump, _request, _subscribe  # pyright: ignore[reportPrivateUsage]
-from Inspector.backend.capture import decode_message_key
-from Security.services.message_services.message_service import RatchetStep
+from Inspector.backend.capture import DemoCapture, decode_message_key
+from Security.services.message_services.message_service import MessageService, RatchetStep
 
 
 @contextmanager
@@ -70,6 +76,93 @@ def _no_event(socket: Connection) -> None:
         _ = socket.recv(timeout=0.15)
 
 
+def _epoch_trace(frame: dict[str, object], group: str, client: str, epoch: int) -> EpochTrace:
+    snapshot = cast(ProtocolSnapshot, frame["snapshot"])
+    assert (snapshot["group"]["id"], snapshot["client"]["id"], snapshot["epoch"]) == (group, client, epoch)
+    assert "epoch_trace" in snapshot
+    return snapshot["epoch_trace"]
+
+
+def test_founder_welcome_and_commit_observe_different_epoch_inputs(tmp_path: Path) -> None:
+    relay = ChatRelay(tmp_path)
+    alice_feed, bob_feed, charlie_feed = (ProtocolFeed(capture_ratchet_steps=True) for _ in range(3))
+    with relay.open("alice", protocol_feed=alice_feed) as (alice, _):
+        gid = alice.create_group("Study").id
+        with _worker(relay, "alice", alice_feed) as worker, _observer(worker, alice_feed) as socket:
+            founder = _epoch_trace(_snapshot(socket, gid), gid, "alice", 0)
+        genesis = alice.restore_group_state(gid).epoch_secrets
+        assert genesis is not None
+        assert founder["encryption_secret"] == genesis.encryption_secret.hex()
+        assert founder["root_path_secret"] is None
+        assert founder["sender_chains"] == [{"sender_leaf": 0, "generation": 0, "value": None, "group_context": None}]
+
+        alice.complete_join(_accept(relay, gid, "bob"))
+        with relay.open("bob", protocol_feed=bob_feed) as (bob, _):
+            assert bob.sync_membership().applied == 1
+            with _worker(relay, "bob", bob_feed) as worker, _observer(worker, bob_feed) as socket:
+                welcome = _epoch_trace(_snapshot(socket, gid), gid, "bob", 1)
+                assert welcome["root_path_secret"] is None
+
+                alice.complete_join(_accept(relay, gid, "charlie"))
+                worker.change_membership(MembershipRequest("sync", gid))
+                _, event = _receive(socket)
+                assert (event["type"], event["client_id"], event["group_id"], event["epoch"]) == (
+                    "epoch_applied", "bob", gid, 2,
+                )
+                applied = _epoch_trace(event, gid, "bob", 2)
+                retained = _epoch_trace(_snapshot(socket, gid), gid, "bob", 2)
+                assert retained == applied
+            with _worker(relay, "alice", alice_feed) as worker, _observer(worker, alice_feed) as socket:
+                committer = _epoch_trace(_snapshot(socket, gid), gid, "alice", 2)
+            assert committer == applied
+            secret = committer["root_path_secret"]
+            assert secret is not None
+            state = bob.restore_group_state(gid)
+            root = state.ratchet_tree.root
+            assert root is not None and state.epoch_secrets is not None
+            root_key = HKDFExpand(algorithm=hashes.SHA256(), length=32, info=b"6200 tree update v1/node").derive(
+                bytes.fromhex(secret),
+            )
+            assert X25519PrivateKey.from_private_bytes(root_key).public_key().public_bytes_raw() == root.public_key
+            assert applied["encryption_secret"] == state.epoch_secrets.encryption_secret.hex()
+            assert all(chain["value"] is None for chain in applied["sender_chains"])
+
+        with relay.open("charlie", protocol_feed=charlie_feed) as (charlie, _):
+            assert charlie.sync_membership().applied == 1
+        with _worker(relay, "charlie", charlie_feed) as worker, _observer(worker, charlie_feed) as socket:
+            joined_trace = _epoch_trace(_snapshot(socket, gid), gid, "charlie", 2)
+            assert joined_trace["root_path_secret"] is None
+            assert joined_trace["encryption_secret"] == committer["encryption_secret"]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_staged_commit_retains_only_in_process_root(tmp_path: Path, restart: bool) -> None:
+    relay = ChatRelay(tmp_path)
+    feed = ProtocolFeed(capture_ratchet_steps=True)
+    with relay.open("alice", protocol_feed=feed) as (alice, _):
+        gid = alice.create_group("Study").id
+        invitation = _accept(relay, gid, "bob")
+        relay.fail_publication = True
+        with pytest.raises(ApiTransportError):
+            alice.complete_join(invitation)
+        assert alice.chat_epoch(gid) == 0
+        relay.fail_publication = False
+        if not restart:
+            alice.complete_join(invitation)
+            assert alice.chat_epoch(gid) == 1
+
+    if restart:
+        feed = ProtocolFeed(capture_ratchet_steps=True)
+        with relay.open("alice", protocol_feed=feed) as (alice, _):
+            alice.complete_join(invitation)
+            assert alice.chat_epoch(gid) == 1
+
+    with _worker(relay, "alice", feed) as worker, _observer(worker, feed) as socket:
+        trace = _epoch_trace(_snapshot(socket, gid), gid, "alice", 1)
+        assert trace["encryption_secret"] is not None
+        assert (trace["root_path_secret"] is None) == restart
+
+
 @pytest.mark.parametrize("capture_steps", [False, True])
 def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capture_steps: bool) -> None:
     relay = ChatRelay(tmp_path)
@@ -113,6 +206,7 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capt
         assert received["type"] == "message_received"
         assert received["stream_id"] == receiver_start["stream_id"] and received["sequence"] == 2
         shared = {"group_id", "message_id", "epoch", "sender_leaf", "generation", "transcript_index", "trace"}
+        assert (sent["client_id"], received["client_id"]) == ("alice", "bob")
         if capture_steps:
             shared.add("demo_message_key")
             token = sent["demo_message_key"]
@@ -126,6 +220,40 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capt
                 trace["message_key"] == material.key.hex() and trace["effective_nonce"] == material.nonce.hex()
             )
             assert bundle_matches_trace
+            with relay.open("bob", demo_capture=True) as (client, store):
+                state = client.restore_group_state(gid)
+                secrets = state.epoch_secrets
+                assert secrets is not None
+                context = dumps(["6200 application v1", gid, 1, state.transcript_hash.hex()],
+                                separators=(",", ":")).encode()
+                chain = HKDFExpand(algorithm=hashes.SHA256(), length=32, info=(
+                    b"6200 application keys v1/chain/" + context + pack(">I", 0)
+                )).derive(secrets.encryption_secret)
+                assert trace.get("initial_chain_context") == context.hex()
+                assert trace["input_chain"]["value"] == chain.hex()
+                entry, = store.chat_entries(gid)
+                assert MessageService().open_with_message_key(
+                    entry.packet, state.transcript_hash, secrets.sender_data_secret,
+                    state.require_active_signing_key, material,
+                ) == body
+                capture_json, _ = client.capture_chat(gid)
+                later = DemoCapture.model_validate_json(capture_json)
+                assert later.leaves[0] is not None and later.leaves[0].next_generation == 1
+                assert b64encode(chain).decode() not in capture_json
+                assert b64encode(secrets.encryption_secret).decode() not in capture_json
+                assert token not in capture_json
+            with _observer(bob, bob_feed) as late:
+                current = _snapshot(late, gid)
+                epoch_trace = _epoch_trace(current, gid, "bob", 1)
+                assert epoch_trace["root_path_secret"] is None
+                assert epoch_trace["sender_chains"] == [
+                    {"sender_leaf": 0, "generation": 0, "value": chain.hex(), "group_context": context.hex()},
+                    {"sender_leaf": 1, "generation": 0, "value": None, "group_context": None},
+                ]
+                observed, = cast(list[MessageEvent], current["recent_messages"])
+                assert dict(observed) == {key: value for key, value in received.items()
+                                          if key not in {"version", "stream_id", "sequence"}}
+                _no_event(late)
             for db in (bob_db, tmp_path / "alice" / "client.sqlite"):
                 dump = "\n".join(_database_dump(db))
                 capture_persisted = any(value in dump.lower() for value in (material.key.hex(), material.nonce.hex()))
@@ -134,7 +262,10 @@ def test_correlated_success_trace_failed_receive_and_replay(tmp_path: Path, capt
         else:
             assert sent["trace"] is received["trace"] is None
             assert "demo_message_key" not in sent and "demo_message_key" not in received
-        assert set(sent) == set(received) == shared | {"type", "version", "stream_id", "sequence"}
+            for start in (sender_start, receiver_start):
+                assert "epoch_trace" not in cast(ProtocolSnapshot, start["snapshot"])
+                assert "recent_messages" not in start
+        assert set(sent) == set(received) == shared | {"type", "client_id", "version", "stream_id", "sequence"}
         observations_match = all(sent[key] == received[key] for key in shared)
         assert observations_match
         no_message_body = body not in sent_text and body not in received_text
@@ -156,7 +287,8 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
         _ = _snapshot(sender, gid)
         _ = _snapshot(receiver, gid)
         ids: list[object] = []
-        previous_chain: object = None
+        previous_chain: ChainValue | None = None
+        old_context = None
         for generation in range(7):
             _ = _chat(alice, ChatRequest(gid, "send", f"message {generation}"), generation + 1)
             _, event = _receive(sender)
@@ -164,6 +296,10 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
                 "message_sent", 1, generation, generation + 2,
             )
             trace = cast(DerivationTrace, event["trace"])
+            if generation == 0:
+                old_context = trace.get("initial_chain_context")
+            else:
+                assert "initial_chain_context" not in trace
             if previous_chain is not None:
                 consecutive_chains_match = trace["input_chain"] == previous_chain
                 assert consecutive_chains_match
@@ -173,6 +309,9 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
         _, alice_epoch = _receive(sender)
         assert (alice_epoch["type"], alice_epoch["previous_epoch"], alice_epoch["epoch"],
                 alice_epoch["sequence"]) == ("epoch_applied", 1, 2, 9)
+        alice_rotation = _epoch_trace(alice_epoch, gid, "alice", 2)
+        assert alice_rotation["root_path_secret"] is not None
+        assert all(chain["value"] is None for chain in alice_rotation["sender_chains"])
         snapshot = cast(ProtocolSnapshot, alice_epoch["snapshot"])
         assert snapshot["epoch"] == 2 and snapshot["nodes"][0]["next_generation"] == 0
         assert alice_epoch["changed_public_node_ids"]
@@ -192,10 +331,28 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
                 bob_epoch["sequence"]) == ("epoch_applied", 1, 2, 9)
         assert bob_epoch["changed_public_node_ids"] == alice_epoch["changed_public_node_ids"]
         assert bob_epoch["membership_changes"] == []
+        assert _epoch_trace(bob_epoch, gid, "bob", 2) == alice_rotation
         snapshot = cast(ProtocolSnapshot, bob_epoch["snapshot"])
         assert snapshot["client"]["id"] == "bob" and snapshot["nodes"][0]["next_generation"] == 0
         _ = _chat(bob, ChatRequest(gid, "sync"), 7)
         _no_event(receiver)
+        _ = _chat(bob, ChatRequest(gid, "send", "new epoch, other sender"), 8)
+        _, new_send = _receive(receiver)
+        _ = _chat(alice, ChatRequest(gid, "sync"), 8)
+        _, new_receive = _receive(sender)
+        assert (new_send["client_id"], new_receive["client_id"]) == ("bob", "alice")
+        assert (new_send["epoch"], new_send["sender_leaf"], new_send["generation"]) == (2, 1, 0)
+        assert new_send["trace"] == new_receive["trace"]
+        new_trace = cast(DerivationTrace, new_send["trace"])
+        assert old_context is not None and "initial_chain_context" in new_trace
+        assert new_trace["initial_chain_context"] != old_context
+        encryption = alice_rotation["encryption_secret"]
+        assert encryption is not None
+        context = bytes.fromhex(new_trace["initial_chain_context"])
+        expected = HKDFExpand(algorithm=hashes.SHA256(), length=32, info=(
+            b"6200 application keys v1/chain/" + context + pack(">I", 1)
+        )).derive(bytes.fromhex(encryption))
+        assert new_trace["input_chain"] == {"generation": 0, "value": expected.hex()}
 
         alice.change_membership(MembershipRequest("remove", gid, user_id="bob"))
         _, removed = _receive(sender)
@@ -222,7 +379,11 @@ def test_archive_sync_confirms_a_pending_send_once_after_restart(tmp_path: Path)
 
     feed = ProtocolFeed(capture_ratchet_steps=True)
     with _worker(relay, "alice", feed) as alice_worker, _observer(alice_worker, feed) as observer:
-        _ = _snapshot(observer, gid)
+        initial = _snapshot(observer, gid)
+        trace = _epoch_trace(initial, gid, "alice", 0)
+        assert trace["encryption_secret"] is not None and trace["root_path_secret"] is None
+        assert trace["sender_chains"][0]["value"] is None
+        assert initial["recent_messages"] == []
         _ = _chat(alice_worker, ChatRequest(gid, "sync"), 1)
         _, event = _receive(observer)
         assert (event["type"], event["message_id"], event["generation"], event["transcript_index"]) == (
@@ -238,7 +399,7 @@ def test_archive_sync_confirms_a_pending_send_once_after_restart(tmp_path: Path)
 def test_handoff_gap_and_reconnect(tmp_path: Path) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay)
-    feed = ProtocolFeed(capacity=2)
+    feed = ProtocolFeed(capacity=2, capture_ratchet_steps=True)
     pending: Queue[Future[SnapshotStart | None]] = Queue()
 
     def hold_snapshot(group_id: str) -> Future[SnapshotStart | None]:
@@ -262,6 +423,7 @@ def test_handoff_gap_and_reconnect(tmp_path: Path) -> None:
             _, event = _receive(observer)
             assert (first["type"], first["sequence"], event["type"], event["sequence"],
                     event["generation"]) == ("snapshot", 1, "message_sent", 2, 0)
+            assert first["recent_messages"] == []
 
             observer.send(_subscribe(gid))
             response = pending.get(timeout=3)
@@ -283,6 +445,9 @@ def test_handoff_gap_and_reconnect(tmp_path: Path) -> None:
             _, fresh = _receive(reconnected)
             assert fresh["stream_id"] != first["stream_id"] and fresh["sequence"] == 1
             assert cast(ProtocolSnapshot, fresh["snapshot"])["nodes"][0]["next_generation"] == 5
+            assert _epoch_trace(fresh, gid, "alice", 0)["sender_chains"][0]["value"] is None
+            recent = cast(list[MessageEvent], fresh["recent_messages"])
+            assert [message["generation"] for message in recent] == [3, 4]
             _ = _chat(worker, ChatRequest(gid, "send", "after reconnect"), 6)
             _, event = _receive(reconnected)
             assert (event["sequence"], event["generation"]) == (2, 5)

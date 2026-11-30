@@ -73,7 +73,11 @@ to its configured Compose listener. Client feed ports stay inside Docker.
 The **Transcript inspector** link opens the original capture workflow at `/`.
 
 Each connection requests a fresh snapshot after a reconnect or stream gap.
-The feed starts at that snapshot and streams new events. The page keeps up to
+The feed starts at that snapshot and streams new events. The WebSocket snapshot
+includes the applied epoch's encryption secret and any retained observations of
+the root path secret, initial sender chains, and current-epoch messages. The
+[client WebSocket contract](../Client/README.md#version-1-frames) documents the
+fields and when they are unavailable. The page keeps up to
 48 messages for the selected group and uses the roster from the message’s epoch
 when available. When the roster is missing, the receiver cards show the receipts
 observed so far. Each available derivation card shows the real input and next

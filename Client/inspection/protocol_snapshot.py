@@ -1,7 +1,7 @@
-"""Project applied client state onto the public protocol snapshot fields."""
+"""Project applied client state onto the protocol snapshot fields."""
 
 from hashlib import sha256
-from typing import TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from Security.models.group_models.managed_group_state import ManagedGroupState
 
@@ -27,16 +27,31 @@ class SnapshotNode(TypedDict):
     next_generation: int | None
 
 
+class SenderChainInitialization(TypedDict):
+    sender_leaf: int
+    generation: Literal[0]
+    value: str | None
+    group_context: str | None
+
+
+class EpochTrace(TypedDict):
+    root_path_secret: str | None
+    encryption_secret: str | None
+    sender_chains: list[SenderChainInitialization]
+
+
 class ProtocolSnapshot(TypedDict):
     client: SnapshotIdentity
     group: SnapshotIdentity
     epoch: int
     root_id: int | None
     nodes: list[SnapshotNode]
+    epoch_trace: NotRequired[EpochTrace]
 
 
 def build_snapshot(
-    state: ManagedGroupState, roster: LeafRoster, profile: UserProfile,
+    state: ManagedGroupState, roster: LeafRoster, profile: UserProfile, *,
+    capture_trace: bool = False, root_path_secret: bytes | None = None,
 ) -> ProtocolSnapshot:
     root = state.ratchet_tree.root
     stack = [root] if root is not None else []
@@ -70,10 +85,21 @@ def build_snapshot(
             "next_generation": generation,
         })
     nodes.sort(key=lambda item: item["id"])
-    return {
+    snapshot: ProtocolSnapshot = {
         "client": {"id": profile.id, "display_name": profile.display_name},
         "group": {"id": state.group_id, "display_name": state.title},
         "epoch": state.epoch,
         "root_id": root.node_index if root is not None else None,
         "nodes": nodes,
     }
+    if capture_trace:
+        secrets = state.epoch_secrets
+        snapshot["epoch_trace"] = {
+            "root_path_secret": root_path_secret.hex() if root_path_secret is not None else None,
+            "encryption_secret": secrets.encryption_secret.hex() if secrets is not None else None,
+            "sender_chains": [
+                {"sender_leaf": leaf, "generation": 0, "value": None, "group_context": None}
+                for leaf, member in enumerate(roster) if member is not None
+            ],
+        }
+    return snapshot

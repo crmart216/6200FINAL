@@ -140,6 +140,7 @@ class ChatService:
             generation = self._used_generation(state, leaf)
         self._protocol_feed.publish(message_event(
             "message_sent", entry.packet.group_id, entry.id, entry.packet.epoch, leaf, generation, index, captured,
+            client_id=entry.sender,
         ))
 
     @staticmethod
@@ -251,6 +252,7 @@ class ChatService:
                     self._protocol_feed.publish(message_event(
                         "message_received", group_id, entry.id, packet.epoch, leaf,
                         self._used_generation(state, leaf), ref.index, captured[0] if captured else None,
+                        client_id=identity.profile.id,
                     ))
                 received += 1
             stalled = len(deferred) == len(pending)
