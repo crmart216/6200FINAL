@@ -4,6 +4,7 @@ from hashlib import sha256
 from typing import Literal, NotRequired, TypedDict
 
 from Security.models.group_models.managed_group_state import ManagedGroupState
+from Security.services.group_services.group_service_helpers.epoch_key_schedule import CapturedEpoch
 
 from ..models.groups.membership import LeafRoster
 from ..models.accounts.user_profile import UserProfile
@@ -36,6 +37,7 @@ class SenderChainInitialization(TypedDict):
 
 class EpochTrace(TypedDict):
     root_path_secret: str | None
+    epoch_seed: NotRequired[str | None]
     encryption_secret: str | None
     sender_chains: list[SenderChainInitialization]
 
@@ -51,7 +53,7 @@ class ProtocolSnapshot(TypedDict):
 
 def build_snapshot(
     state: ManagedGroupState, roster: LeafRoster, profile: UserProfile, *,
-    capture_trace: bool = False, root_path_secret: bytes | None = None,
+    capture_trace: bool = False, captured_epoch: CapturedEpoch | None = None,
 ) -> ProtocolSnapshot:
     root = state.ratchet_tree.root
     stack = [root] if root is not None else []
@@ -94,6 +96,7 @@ def build_snapshot(
     }
     if capture_trace:
         secrets = state.epoch_secrets
+        root_path_secret = captured_epoch.root_path_secret if captured_epoch is not None else None
         snapshot["epoch_trace"] = {
             "root_path_secret": root_path_secret.hex() if root_path_secret is not None else None,
             "encryption_secret": secrets.encryption_secret.hex() if secrets is not None else None,
@@ -102,4 +105,6 @@ def build_snapshot(
                 for leaf, member in enumerate(roster) if member is not None
             ],
         }
+        if captured_epoch is not None:
+            snapshot["epoch_trace"]["epoch_seed"] = captured_epoch.seed.hex()
     return snapshot

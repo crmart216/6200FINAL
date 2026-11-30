@@ -85,7 +85,7 @@ export function EpochDerivationPanel({peer, names}: {peer?: Peer; names: Map<str
     <div className="derivation-flow">
       <Value label="Root path secret" value={epoch?.rootPathSecret}/>
       <div className="visual-step-arrow">↓ Commit transition uses the commit secret, previous initialization secret, and Commit body</div>
-      <Value label="Epoch seed"/>
+      <Value label="Epoch seed" value={epoch?.epochSeed}/>
       <div className="visual-step-arrow">↓ Epoch key schedule</div>
       <Value label="Epoch encryption secret" value={epoch?.encryptionSecret}/>
       <div className="derivation-inputs">

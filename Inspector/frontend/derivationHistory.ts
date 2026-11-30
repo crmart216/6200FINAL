@@ -9,6 +9,7 @@ type Sender = {
 type Step = {messageId: string; leaf: number; trace: RealTrace};
 export type EpochDerivation = {
   rootPathSecret: string | null;
+  epochSeed: string | null;
   encryptionSecret: string | null;
   senders: ReadonlyMap<number, Sender>;
   steps: readonly Step[];
@@ -19,7 +20,7 @@ const epochLimit = 12;
 const stepLimit = 64;
 const emptySender: Sender = {member: null, nextGeneration: 0, initialChain: null, groupContext: null};
 const emptyEpoch: EpochDerivation = {
-  rootPathSecret: null, encryptionSecret: null, senders: new Map(), steps: [],
+  rootPathSecret: null, epochSeed: null, encryptionSecret: null, senders: new Map(), steps: [],
 };
 
 function remember(history: DerivationHistory, epoch: number, record: EpochDerivation): DerivationHistory {
@@ -45,6 +46,7 @@ export function recordDerivationSnapshot(history: DerivationHistory, snapshot: S
   }
   return remember(history, snapshot.epoch, {...current, senders,
     rootPathSecret: current.rootPathSecret ?? trace?.root_path_secret ?? null,
+    epochSeed: current.epochSeed ?? trace?.epoch_seed ?? null,
     encryptionSecret: current.encryptionSecret ?? trace?.encryption_secret ?? null});
 }
 

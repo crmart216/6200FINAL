@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.models.user import User
 from Security.services.group_services.group_service import GroupService
+from Security.services.group_services.group_service_helpers.epoch_key_schedule import CapturedEpoch
 from Security.services.group_services.group_service_helpers.group_state_codec import decode_epoch_zero
 from Security.services.group_services.group_service_helpers.welcome_service import WelcomeService
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
@@ -36,20 +37,20 @@ class MembershipService:
         self._packages: KeyPackageService = packages
         self._protocol_feed: ProtocolFeed | None = protocol_feed
         self._capture_trace: bool = protocol_feed is not None and protocol_feed.capture_ratchet_steps
-        self._staged_roots: OrderedDict[UUID, bytes] = OrderedDict()
+        self._staged_epochs: OrderedDict[UUID, CapturedEpoch] = OrderedDict()
         self.before_advance: Callable[[LocalIdentity, str, str], ManagedGroupState] | None = None
 
     def rotate(self, identity: LocalIdentity, token: str, state: ManagedGroupState, roster: LeafRoster) -> None:
         if self._store.load_staged_membership(state.group_id) is not None:
             raise ValueError("A membership publication is already staged. Sync before rotating.")
-        roots: list[bytes] = []
+        captures: list[CapturedEpoch] = []
         result = self._groups.rotate_epoch(self._user(identity), state,
-                                           capture_root=roots.append if self._capture_trace else None)
+                                           capture_epoch=captures.append if self._capture_trace else None)
         payload = encode_commit(result.commit)
         peers = [peer for peer in roster[1:] if peer is not None] or [identity.profile.id]
         deliveries = tuple(MembershipArtifact(uuid4(), peer, "rotation", payload) for peer in peers)
         publication = MembershipPublication(state.group_id, result.state.epoch, roster, None, deliveries)
-        self._stage_and_publish(identity, token, publication, result.state, roots)
+        self._stage_and_publish(identity, token, publication, result.state, captures)
 
     @staticmethod
     def _user(identity: LocalIdentity) -> User:
@@ -106,9 +107,9 @@ class MembershipService:
         invitee = self._trusted_identity(invitation.invitee_user_id, self._directory(token))
         if not self._packages.verify_package(public, invitee):
             raise ValueError("The approved package does not match the invitee's directory identity.")
-        roots: list[bytes] = []
+        captures: list[CapturedEpoch] = []
         result = self._groups.add_member(self._user(identity), state, public, invitee,
-                                          capture_root=roots.append if self._capture_trace else None)
+                                        capture_epoch=captures.append if self._capture_trace else None)
         commit = encode_commit(result.commit)
         deliveries = [MembershipArtifact(uuid4(), invitation.invitee_user_id, "welcome", encode_welcome(result.welcome))]
         deliveries.extend(
@@ -117,7 +118,7 @@ class MembershipService:
         )
         next_roster = (*roster, invitation.invitee_user_id)
         publication = MembershipPublication(state.group_id, result.state.epoch, next_roster, invitation_id, tuple(deliveries))
-        self._stage_and_publish(identity, token, publication, result.state, roots)
+        self._stage_and_publish(identity, token, publication, result.state, captures)
 
     def remove_member(self, identity: LocalIdentity, token: str, group_id: str, user_id: str) -> None:
         group, state, roster = self.load(identity, group_id)
@@ -132,9 +133,9 @@ class MembershipService:
             return
         if user_id not in roster:
             raise ValueError("The selected user is not an active member.")
-        roots: list[bytes] = []
+        captures: list[CapturedEpoch] = []
         result = self._groups.remove_member(self._user(identity), state, roster.index(user_id),
-                                             capture_root=roots.append if self._capture_trace else None)
+                                           capture_epoch=captures.append if self._capture_trace else None)
         next_roster = tuple(None if peer == user_id else peer for peer in roster)
         commit = encode_commit(result.commit)
         deliveries = [MembershipArtifact(uuid4(), user_id, "removed", b"")]
@@ -143,18 +144,18 @@ class MembershipService:
             for peer in next_roster if peer is not None and peer != identity.profile.id
         )
         publication = MembershipPublication(group_id, result.state.epoch, next_roster, None, tuple(deliveries))
-        self._stage_and_publish(identity, token, publication, result.state, roots)
+        self._stage_and_publish(identity, token, publication, result.state, captures)
 
     def _stage_and_publish(
         self, identity: LocalIdentity, token: str, publication: MembershipPublication, state: ManagedGroupState,
-        roots: list[bytes],
+        captures: list[CapturedEpoch],
     ) -> None:
         operation = StagedMembership(publication, encode_state(state, publication.roster))
         self._store.stage_membership(operation)
-        if roots:
-            self._staged_roots[publication.deliveries[0].delivery_id] = roots[0]
-            if len(self._staged_roots) > 64:
-                _ = self._staged_roots.popitem(last=False)
+        if captures:
+            self._staged_epochs[publication.deliveries[0].delivery_id] = captures[0]
+            if len(self._staged_epochs) > 64:
+                _ = self._staged_epochs.popitem(last=False)
         self._publish(identity, token, operation)
 
     def _publish(self, identity: LocalIdentity, token: str, operation: StagedMembership) -> None:
@@ -178,11 +179,11 @@ class MembershipService:
             delivery_id=next((item.delivery_id for item in publication.deliveries
                               if item.recipient_user_id == identity.profile.id), None),
         )
-        root = (self._staged_roots.pop(publication.deliveries[0].delivery_id, None)
-                if publication.deliveries else None)
+        capture = (self._staged_epochs.pop(publication.deliveries[0].delivery_id, None)
+                   if publication.deliveries else None)
         if applied:
             self._observe_epoch(identity, publication.group_id, previous.epoch, publication.epoch,
-                                previous, state, previous_roster, roster, root_path_secret=root)
+                                previous, state, previous_roster, roster, captured_epoch=capture)
 
     def sync(self, identity: LocalIdentity, token: str) -> MembershipSyncResult:
         applied = deferred = 0
@@ -227,9 +228,10 @@ class MembershipService:
         previous: ManagedGroupState | None = None
         previous_roster = current.roster if current is not None else None
         updated: ManagedGroupState | None = None
-        roots: list[bytes] = []
+        captures: list[CapturedEpoch] = []
+        capture_epoch = captures.append if self._capture_trace else None
         if kind == "welcome":
-            updated = self._open_welcome(identity, token, item, directory)
+            updated = self._open_welcome(identity, token, item, directory, capture_epoch=capture_epoch)
             snapshot = encode_state(updated, item.roster)
         else:
             group, state, roster = self.load(identity, item.group.id)
@@ -244,8 +246,7 @@ class MembershipService:
             else:
                 if self.before_advance is not None:
                     state = self.before_advance(identity, token, item.group.id)
-                updated = self._apply_commit(item, state, roster, directory,
-                                             capture_root=roots.append if self._capture_trace else None)
+                updated = self._apply_commit(item, state, roster, directory, capture_epoch=capture_epoch)
                 snapshot = encode_state(updated, item.roster)
         previous_epoch = current.epoch if current is not None else None
         applied = self._store.apply_membership(
@@ -257,24 +258,25 @@ class MembershipService:
         if applied:
             self._observe_epoch(identity, item.group.id, previous_epoch, item.epoch,
                                 previous, updated, previous_roster, item.roster,
-                                root_path_secret=roots[0] if roots else None)
+                                captured_epoch=captures[0] if captures else None)
 
     def _observe_epoch(
         self, identity: LocalIdentity, group_id: str, previous_epoch: int | None, epoch: int,
         previous: ManagedGroupState | None, state: ManagedGroupState | None,
-        previous_roster: LeafRoster | None, roster: LeafRoster, *, root_path_secret: bytes | None,
+        previous_roster: LeafRoster | None, roster: LeafRoster, *, captured_epoch: CapturedEpoch | None,
     ) -> None:
         if self._protocol_feed is not None:
             before = (build_snapshot(previous, previous_roster, identity.profile)
                       if previous is not None and previous_roster is not None else None)
             snapshot = build_snapshot(
-                state, roster, identity.profile, capture_trace=self._capture_trace, root_path_secret=root_path_secret,
+                state, roster, identity.profile, capture_trace=self._capture_trace, captured_epoch=captured_epoch,
             ) if state is not None else None
             self._protocol_feed.publish(epoch_event(group_id, previous_epoch, epoch, before, snapshot,
                                                     previous_roster, roster, client_id=identity.profile.id))
 
     def _open_welcome(
         self, identity: LocalIdentity, token: str, item: MembershipDelivery, directory: dict[str, bytes],
+        *, capture_epoch: Callable[[CapturedEpoch], None] | None,
     ) -> ManagedGroupState:
         welcome = decode_welcome(item.artifact.payload)
         if item.invitation_id is None or item.package_id != welcome.package_id:
@@ -291,7 +293,9 @@ class MembershipService:
         if package is None or package.public_package.package_id != welcome.package_id:
             raise ValueError("No matching private package is saved for this Welcome.")
         founder = self._trusted_identity(item.group.founder_id, directory)
-        state = WelcomeService().open_welcome(self._user(identity), package.private_package, welcome, founder)
+        state = WelcomeService().open_welcome(
+            self._user(identity), package.private_package, welcome, founder, capture_epoch=capture_epoch,
+        )
         if (
             (state.group_id, state.title, state.epoch) != (item.group.id, item.group.name, item.epoch)
             or not item.roster or item.roster[0] != item.group.founder_id or item.roster[-1] != identity.profile.id
@@ -303,7 +307,7 @@ class MembershipService:
 
     def _apply_commit(
         self, item: MembershipDelivery, state: ManagedGroupState, roster: LeafRoster, directory: dict[str, bytes],
-        *, capture_root: Callable[[bytes], None] | None,
+        *, capture_epoch: Callable[[CapturedEpoch], None] | None,
     ) -> ManagedGroupState:
         commit = decode_commit(item.artifact.payload)
         if commit.sender_leaf_index != 0:
@@ -328,7 +332,7 @@ class MembershipService:
                 raise ValueError("Invalid Remove leaf.")
             if item.invitation_id is not None or item.roster != (*roster[:target], None, *roster[target + 1:]):
                 raise ValueError("Invalid Remove leaf roster.")
-        updated = self._groups.apply_commit(state, commit, capture_root=capture_root)
+        updated = self._groups.apply_commit(state, commit, capture_epoch=capture_epoch)
         if updated.epoch != item.epoch:
             raise ValueError("Commit did not produce the requested epoch.")
         self._check_roster(updated, item.roster, directory)

@@ -164,6 +164,7 @@ The demo snapshot and the snapshot inside an `epoch_applied` event use the same
 | Field | Meaning |
 | --- | --- |
 | `root_path_secret` | Hex of the path secret used to derive the internal root node key during the Commit. It is `null` at founder creation, after Welcome, for a singleton update without an internal path, or when the observation was lost. |
+| `epoch_seed` | Optional hex of the exact seed passed to the epoch key schedule during founder creation, Welcome, or Commit processing. It is omitted when the client lacks the observation, including after restart or eviction. |
 | `encryption_secret` | Hex of the applied epoch's key-schedule encryption secret, including after state restoration. It is `null` if unavailable. |
 | `sender_chains` | One entry per occupied leaf, in leaf order. Each has `sender_leaf`, `generation` (always `0`), `value` (hex of the initial chain), and `group_context` (hex of the exact application context bytes). Both values are `null` until initialization is observed in a successful message and while that observation is unavailable. |
 

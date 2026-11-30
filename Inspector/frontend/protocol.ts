@@ -5,7 +5,9 @@ export type TreeNode = {
   public_key_fingerprint: string | null; has_private_key: boolean; next_generation: number | null;
 };
 export type SenderChain = {sender_leaf: number; generation: 0; value: string | null; group_context: string | null};
-type EpochTrace = {root_path_secret: string | null; encryption_secret: string | null; sender_chains: SenderChain[]};
+type EpochTrace = {
+  root_path_secret: string | null; epoch_seed?: string | null; encryption_secret: string | null; sender_chains: SenderChain[];
+};
 export type Snapshot = {
   client: Identity; group: Identity; epoch: number; root_id: number | null; nodes: TreeNode[]; epoch_trace?: EpochTrace;
 };
@@ -43,6 +45,7 @@ const node = (v: unknown) => record(v) && counter(v.id) && numberOrNull(v.parent
 const initialChain = (v: unknown) => record(v) && counter(v.sender_leaf) && v.generation === 0
   && textOrNull(v.value) && textOrNull(v.group_context);
 const epochTrace = (v: unknown) => record(v) && textOrNull(v.root_path_secret) && textOrNull(v.encryption_secret)
+  && (v.epoch_seed === undefined || textOrNull(v.epoch_seed))
   && Array.isArray(v.sender_chains) && v.sender_chains.every(initialChain);
 const snapshot = (v: unknown): v is Snapshot => record(v) && identity(v.client) && identity(v.group)
   && counter(v.epoch) && numberOrNull(v.root_id) && Array.isArray(v.nodes) && v.nodes.every(node)

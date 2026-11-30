@@ -151,6 +151,7 @@ class ProtocolFeed:
             return SnapshotStart(snapshot, cursor)
 
         root = trace["root_path_secret"]
+        seed = trace.get("epoch_seed")
         messages: list[MessageEvent] = []
         initial_chains: dict[int, tuple[str, str]] = {}
         for event in events:
@@ -158,6 +159,8 @@ class ProtocolFeed:
                 applied = event["snapshot"]
                 if applied is not None and "epoch_trace" in applied:
                     root = applied["epoch_trace"]["root_path_secret"]
+                    if seed is None:
+                        seed = applied["epoch_trace"].get("epoch_seed")
                 continue
             messages.append(event)
             step, leaf = event["trace"], event["sender_leaf"]
@@ -172,6 +175,8 @@ class ProtocolFeed:
             chains.append(chain)
         updated = snapshot.copy()
         updated["epoch_trace"] = {**trace, "root_path_secret": root, "sender_chains": chains}
+        if seed is not None:
+            updated["epoch_trace"]["epoch_seed"] = seed
         return SnapshotStart(updated, cursor, tuple(messages))
 
     def after(self, cursor: int, group_id: str) -> tuple[int, list[ProtocolEvent] | None]:

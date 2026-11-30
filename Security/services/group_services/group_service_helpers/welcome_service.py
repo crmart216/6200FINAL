@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from hmac import compare_digest
 from json import dumps, loads
@@ -14,7 +14,7 @@ from ....models.key_models.key_package import PrivateKeyPackage, PublicKeyPackag
 from ....models.key_models.protocols.welcome import Welcome
 from ....models.user import User
 from ..key_services.key_package_service import TrustedIdentity
-from .epoch_key_schedule import EpochKeySchedule
+from .epoch_key_schedule import CapturedEpoch, EpochKeySchedule
 
 """Describe the signed group information carried inside a Welcome. The fields bind the
 invitation to a package, identify the inviter and invitee slots, and record the
@@ -100,6 +100,8 @@ class WelcomeService:
         package: PrivateKeyPackage,
         welcome: Welcome,
         expected_inviter: TrustedIdentity,
+        *,
+        capture_epoch: Callable[[CapturedEpoch], None] | None = None,
     ) -> ManagedGroupState:
         """Use the invitee and private package to open the Welcome, verify its contents against the expected inviter, and return the reconstructed managed state."""
         if package.package_id != welcome.package_id:
@@ -167,7 +169,7 @@ class WelcomeService:
             raise ValueError("Welcome epoch secret does not match the signed group info.")
 
         tree: RatchetTree = self._restore_tree(leaves, info["parents"])
-        return ManagedGroupState(
+        state = ManagedGroupState(
             group_id=info["group_id"],
             title=info["title"],
             epoch=info["epoch"],
@@ -180,6 +182,9 @@ class WelcomeService:
             member_signing_keys=signing_keys,
             transcript_hash=transcript,
         )
+        if capture_epoch is not None:
+            capture_epoch(CapturedEpoch(seed))
+        return state
 
     def _restore_tree(
         self, leaves: list[bytes], parent_keys: dict[str, str]

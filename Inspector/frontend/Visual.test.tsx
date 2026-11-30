@@ -122,11 +122,13 @@ const senderPicker = () => panel().getByLabelText<HTMLSelectElement>("Sender");
 const epochPicker = () => panel().getByLabelText<HTMLSelectElement>("Trace epoch");
 const selectOption = (input: HTMLSelectElement, value: number) => fireEvent.change(input, {target: {value: String(value)}});
 const rootSecret = "ab".repeat(32);
+const epochSeed = "9c".repeat(32);
 const encryptionSecret = "bc".repeat(32);
 const context = "5b2236323030206170706c69636174696f6e207631222c227374756479222c315d";
 
-function tracedSnapshot(client: string, epoch: number, root: string | null, encryption: string): Snapshot {
-  return {...snapshot(client, epoch), epoch_trace: {root_path_secret: root, encryption_secret: encryption, sender_chains: [
+function tracedSnapshot(client: string, epoch: number, root: string | null, encryption: string, seed?: string | null): Snapshot {
+  return {...snapshot(client, epoch), epoch_trace: {root_path_secret: root, epoch_seed: seed,
+    encryption_secret: encryption, sender_chains: [
     {sender_leaf: 0, generation: 0, value: null, group_context: null},
     {sender_leaf: 1, generation: 0, value: null, group_context: null},
   ]}};
@@ -152,11 +154,11 @@ async function startTraces() {
 
 it("places the epoch trace below the public tree and keeps values scoped to the observing client and sender", async () => {
   const {alice, bob} = await startTraces();
-  const aliceStart = tracedSnapshot("alice", 1, rootSecret, encryptionSecret);
+  const aliceStart = tracedSnapshot("alice", 1, rootSecret, encryptionSecret, epochSeed);
   const first = derivation("alice", 0);
   aliceStart.epoch_trace!.sender_chains[0] = {sender_leaf: 0, generation: 0,
     value: first.trace.input_chain.value, group_context: context};
-  const bobStart = tracedSnapshot("bob", 1, null, encryptionSecret);
+  const bobStart = tracedSnapshot("bob", 1, null, encryptionSecret, null);
   bobStart.nodes[0].next_generation = 2;
   const secondOnly = derivation("bob", 1, {key: "de".repeat(16)});
   act(() => {
@@ -170,7 +172,7 @@ it("places the epoch trace below the public tree and keeps values scoped to the 
   expect(cell("Live epoch")).toBe("Live epoch1");
   expect(cell("Trace epoch")).toBe("Trace epoch1");
   expect(cell("Root path secret")).toBe("Root path secret" + rootSecret);
-  expect(cell("Epoch seed")).toBe("Epoch seedNot captured");
+  expect(cell("Epoch seed")).toBe("Epoch seed" + epochSeed);
   expect(cell("Epoch encryption secret")).toBe("Epoch encryption secret" + encryptionSecret);
   expect(cell("Sender leaf index")).toBe("Sender leaf index0");
   expect(cell("Group context (hex)")).toBe("Group context (hex)" + context);
@@ -189,6 +191,7 @@ it("places the epoch trace below the public tree and keeps values scoped to the 
 
   viewAs("bob");
   expect(cell("Root path secret")).toBe("Root path secretNot captured");
+  expect(cell("Epoch seed")).toBe("Epoch seedNot captured");
   expect(panel().queryByText(otherSender.trace.input_chain.value)).toBeNull();
   selectOption(senderPicker(), 0);
   expect(cell("Group context (hex)")).toBe("Group context (hex)Not captured");
@@ -206,7 +209,7 @@ it("orders generations, links adjacent steps, ignores duplicates, and pins a tra
   const third = derivation("alice", 2, {input: output});
   const next = derivation("alice", 0, {epoch: 2, input: "dd".repeat(32)});
   act(() => {
-    alice.frame("alice", 1, {type: "snapshot", snapshot: tracedSnapshot("alice", 1, rootSecret, encryptionSecret)});
+    alice.frame("alice", 1, {type: "snapshot", snapshot: tracedSnapshot("alice", 1, rootSecret, encryptionSecret, epochSeed)});
     bob.frame("bob", 1, {type: "snapshot", snapshot: tracedSnapshot("bob", 1, null, encryptionSecret)});
     alice.frame("alice", 2, third);
     alice.frame("alice", 3, first);
@@ -228,8 +231,9 @@ it("orders generations, links adjacent steps, ignores duplicates, and pins a tra
 
   selectOption(epochPicker(), 1);
   const newRoot = "9a".repeat(32);
+  const newSeed = "9d".repeat(32);
   const rotation = {...advance("alice"), client_id: "alice",
-    snapshot: tracedSnapshot("alice", 2, newRoot, "9b".repeat(32))};
+    snapshot: tracedSnapshot("alice", 2, newRoot, "9b".repeat(32), newSeed)};
   act(() => {
     alice.frame("alice", 7, rotation);
     alice.frame("alice", 7, rotation);
@@ -241,11 +245,13 @@ it("orders generations, links adjacent steps, ignores duplicates, and pins a tra
   expect(cell("Trace epoch")).toBe("Trace epoch1");
   expect(epochPicker().value).toBe("1");
   expect(cell("Root path secret")).toContain(rootSecret);
+  expect(cell("Epoch seed")).toBe("Epoch seed" + epochSeed);
   expect(panel().getByRole("article", {name: "Generation 2"})).toBeTruthy();
   expect(panel().queryByText(next.trace.input_chain.value)).toBeNull();
   fireEvent.click(panel().getByRole("button", {name: "Return to live epoch"}));
   expect(cell("Trace epoch")).toBe("Trace epoch2");
   expect(cell("Root path secret")).toContain(newRoot);
+  expect(cell("Epoch seed")).toBe("Epoch seed" + newSeed);
   expect(cell("Initial chain secret · Generation 0")).toContain(next.trace.input_chain.value);
   expect(panel().getAllByRole("article")).toHaveLength(1);
 });
@@ -255,7 +261,7 @@ it("merges a reconnect snapshot within the same client and drops trace selection
   const {alice} = await startTraces();
   const first = derivation("alice", 0);
   const second = derivation("alice", 1, {input: first.trace.next_chain.value});
-  act(() => alice.frame("alice", 1, {type: "snapshot", snapshot: tracedSnapshot("alice", 1, rootSecret, encryptionSecret),
+  act(() => alice.frame("alice", 1, {type: "snapshot", snapshot: tracedSnapshot("alice", 1, rootSecret, encryptionSecret, epochSeed),
     recent_messages: [first]}));
   selectOption(epochPicker(), 1);
   act(() => alice.frame("alice", 3, second));
@@ -268,6 +274,7 @@ it("merges a reconnect snapshot within the same client and drops trace selection
   });
   expect(epochPicker().value).toBe("1");
   expect(cell("Root path secret")).toContain(rootSecret);
+  expect(cell("Epoch seed")).toBe("Epoch seed" + epochSeed);
   expect(panel().getAllByRole("article")).toHaveLength(2);
   expect(panel().queryByText("77".repeat(16))).toBeNull();
   selectGroup("new_group");
@@ -278,6 +285,7 @@ it("merges a reconnect snapshot within the same client and drops trace selection
   });
   expect(epochPicker().value).toBe("");
   expect(cell("Root path secret")).toBe("Root path secretNot captured");
+  expect(cell("Epoch seed")).toBe("Epoch seedNot captured");
   expect(cell("Epoch encryption secret")).toBe("Epoch encryption secretNot captured");
   expect(panel().queryByRole("article")).toBeNull();
 });

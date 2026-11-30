@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 from websockets.sync.connection import Connection
 
-from Client.networking.api_client import ApiTransportError
+from Client.networking.api_client import ApiClient, ApiTransportError
 from Client.ui.chat_controls import ChatRequest, ChatResult
 from Client.backend.client_backend import ClientBackend
 from Client.inspection.protocol_events import ChainValue, DerivationTrace, MessageEvent, ProtocolFeed, SnapshotStart
@@ -28,6 +28,8 @@ from Client.tests.test_chat_live import wait_for_chat
 from Client.tests.test_membership import _accept  # pyright: ignore[reportPrivateUsage]
 from Client.tests.test_protocol_ws import _connect, _database_dump, _request, _subscribe  # pyright: ignore[reportPrivateUsage]
 from Inspector.backend.capture import DemoCapture, decode_message_key
+from Security.models.group_models.group_state import EpochSecrets
+from Security.services.group_services.group_service_helpers.epoch_key_schedule import EpochKeySchedule
 from Security.services.message_services.message_service import MessageService, RatchetStep
 
 
@@ -83,35 +85,75 @@ def _epoch_trace(frame: dict[str, object], group: str, client: str, epoch: int) 
     return snapshot["epoch_trace"]
 
 
-def test_founder_welcome_and_commit_observe_different_epoch_inputs(tmp_path: Path) -> None:
+def test_founder_welcome_and_commit_capture_exact_epoch_seeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derive = EpochKeySchedule.derive_epoch_secrets
+    observed_seeds: list[bytes] = []
+
+    def record_seed(seed: bytes) -> EpochSecrets:
+        observed_seeds.append(seed)
+        return derive(seed)
+
+    def registration_timeout(*_args: object) -> None:
+        raise ApiTransportError(timed_out=True)
+
+    monkeypatch.setattr(EpochKeySchedule, "derive_epoch_secrets", staticmethod(record_seed))
     relay = ChatRelay(tmp_path)
     alice_feed, bob_feed, charlie_feed = (ProtocolFeed(capture_ratchet_steps=True) for _ in range(3))
     with relay.open("alice", protocol_feed=alice_feed) as (alice, _):
-        gid = alice.create_group("Study").id
+        with monkeypatch.context() as during_registration:
+            during_registration.setattr(ApiClient, "register_group", registration_timeout)
+            with pytest.raises(ApiTransportError):
+                _ = alice.create_group("Study")
+        pending, = alice.list_pending_groups()
+        gid = pending.id
+        assert alice_feed.after(0, gid) == (0, [])
+        assert alice.retry_group_creation(gid) == pending
         with _worker(relay, "alice", alice_feed) as worker, _observer(worker, alice_feed) as socket:
             founder = _epoch_trace(_snapshot(socket, gid), gid, "alice", 0)
         genesis = alice.restore_group_state(gid).epoch_secrets
         assert genesis is not None
         assert founder["encryption_secret"] == genesis.encryption_secret.hex()
         assert founder["root_path_secret"] is None
+        assert founder.get("epoch_seed") == observed_seeds[-1].hex()
         assert founder["sender_chains"] == [{"sender_leaf": 0, "generation": 0, "value": None, "group_context": None}]
 
         alice.complete_join(_accept(relay, gid, "bob"))
-        with relay.open("bob", protocol_feed=bob_feed) as (bob, _):
+        with relay.open("bob", demo_capture=True, protocol_feed=bob_feed) as (bob, _):
             assert bob.sync_membership().applied == 1
             with _worker(relay, "bob", bob_feed) as worker, _observer(worker, bob_feed) as socket:
                 welcome = _epoch_trace(_snapshot(socket, gid), gid, "bob", 1)
                 assert welcome["root_path_secret"] is None
+                assert welcome.get("epoch_seed") == observed_seeds[-1].hex()
 
                 alice.complete_join(_accept(relay, gid, "charlie"))
+                committer_seed = observed_seeds[-1]
                 worker.change_membership(MembershipRequest("sync", gid))
                 _, event = _receive(socket)
                 assert (event["type"], event["client_id"], event["group_id"], event["epoch"]) == (
                     "epoch_applied", "bob", gid, 2,
                 )
                 applied = _epoch_trace(event, gid, "bob", 2)
+                receiver_seed = observed_seeds[-1]
+                assert receiver_seed == committer_seed
+                assert applied.get("epoch_seed") == receiver_seed.hex()
                 retained = _epoch_trace(_snapshot(socket, gid), gid, "bob", 2)
                 assert retained == applied
+
+                _, history = bob_feed.after(0, gid)
+                assert history is not None
+                latest = next(entry for entry in reversed(history)
+                              if entry["type"] == "epoch_applied" and entry["epoch"] == 2)
+                snapshot = latest["snapshot"]
+                assert snapshot is not None and "epoch_trace" in snapshot
+                missing_seed = snapshot["epoch_trace"].copy()
+                _ = missing_seed.pop("epoch_seed")
+                bob_feed.publish({**latest, "snapshot": {**snapshot, "epoch_trace": missing_seed}})
+                bob_feed.publish({**latest, "snapshot": {**snapshot, "epoch_trace": {**missing_seed, "epoch_seed": None}}})
+                with _observer(worker, bob_feed) as fresh:
+                    merged = _epoch_trace(_snapshot(fresh, gid), gid, "bob", 2)
+                    assert merged == applied
             with _worker(relay, "alice", alice_feed) as worker, _observer(worker, alice_feed) as socket:
                 committer = _epoch_trace(_snapshot(socket, gid), gid, "alice", 2)
             assert committer == applied
@@ -126,6 +168,12 @@ def test_founder_welcome_and_commit_observe_different_epoch_inputs(tmp_path: Pat
             assert X25519PrivateKey.from_private_bytes(root_key).public_key().public_bytes_raw() == root.public_key
             assert applied["encryption_secret"] == state.epoch_secrets.encryption_secret.hex()
             assert all(chain["value"] is None for chain in applied["sender_chains"])
+            capture_json, _ = bob.capture_chat(gid)
+            _ = DemoCapture.model_validate_json(capture_json)
+            stored = "\n".join(_database_dump(tmp_path / "bob" / "client.sqlite"))
+            for serialized in (capture_json, stored):
+                assert "epoch_seed" not in serialized
+                assert receiver_seed.hex() not in serialized and b64encode(receiver_seed).decode() not in serialized
 
         with relay.open("charlie", protocol_feed=charlie_feed) as (charlie, _):
             assert charlie.sync_membership().applied == 1
@@ -133,10 +181,24 @@ def test_founder_welcome_and_commit_observe_different_epoch_inputs(tmp_path: Pat
             joined_trace = _epoch_trace(_snapshot(socket, gid), gid, "charlie", 2)
             assert joined_trace["root_path_secret"] is None
             assert joined_trace["encryption_secret"] == committer["encryption_secret"]
+            assert joined_trace.get("epoch_seed") == observed_seeds[-1].hex() == committer_seed.hex()
+
+
+def test_epoch_seed_absent_from_frames_with_trace_capture_disabled(tmp_path: Path) -> None:
+    relay = ChatRelay(tmp_path)
+    feed = ProtocolFeed()
+    with relay.open("alice", protocol_feed=feed) as (alice, _):
+        gid = alice.create_group("Study").id
+        with _worker(relay, "alice", feed) as worker, _observer(worker, feed) as socket:
+            assert "epoch_seed" not in dumps(_snapshot(socket, gid))
+            alice.complete_join(_accept(relay, gid, "bob"))
+            raw, frame = _receive(socket)
+            assert frame["type"] == "epoch_applied" and frame["epoch"] == 1
+            assert "epoch_seed" not in raw
 
 
 @pytest.mark.parametrize("restart", [False, True])
-def test_staged_commit_retains_only_in_process_root(tmp_path: Path, restart: bool) -> None:
+def test_staged_commit_retains_root_and_seed_only_in_process(tmp_path: Path, restart: bool) -> None:
     relay = ChatRelay(tmp_path)
     feed = ProtocolFeed(capture_ratchet_steps=True)
     with relay.open("alice", protocol_feed=feed) as (alice, _):
@@ -146,6 +208,8 @@ def test_staged_commit_retains_only_in_process_root(tmp_path: Path, restart: boo
         with pytest.raises(ApiTransportError):
             alice.complete_join(invitation)
         assert alice.chat_epoch(gid) == 0
+        _, events = feed.after(0, gid)
+        assert events is not None and all(event["epoch"] == 0 for event in events)
         relay.fail_publication = False
         if not restart:
             alice.complete_join(invitation)
@@ -161,6 +225,7 @@ def test_staged_commit_retains_only_in_process_root(tmp_path: Path, restart: boo
         trace = _epoch_trace(_snapshot(socket, gid), gid, "alice", 1)
         assert trace["encryption_secret"] is not None
         assert (trace["root_path_secret"] is None) == restart
+        assert ("epoch_seed" not in trace) == restart
 
 
 @pytest.mark.parametrize("capture_steps", [False, True])
@@ -311,6 +376,7 @@ def test_seven_messages_rotate_independently_and_keep_original_epoch(tmp_path: P
                 alice_epoch["sequence"]) == ("epoch_applied", 1, 2, 9)
         alice_rotation = _epoch_trace(alice_epoch, gid, "alice", 2)
         assert alice_rotation["root_path_secret"] is not None
+        assert alice_rotation.get("epoch_seed") is not None
         assert all(chain["value"] is None for chain in alice_rotation["sender_chains"])
         snapshot = cast(ProtocolSnapshot, alice_epoch["snapshot"])
         assert snapshot["epoch"] == 2 and snapshot["nodes"][0]["next_generation"] == 0
