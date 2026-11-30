@@ -21,9 +21,9 @@ def test_swagger_and_openapi_contract() -> None:
     users = "/api/users"
     group = "/api/groups/{group_id}"
     archive = group + "/messages/{message_ref}"
-    expected = {
+    expected: dict[tuple[str, str], tuple[str, set[int]]] = {
         (users + "/{user_id}", "put"): ("Users", {403, 404, 422}),
-        (users, "get"): ("Users", set[int]()),
+        (users, "get"): ("Users", set()),
         (users + "/{user_id}/key-packages/{package_id}", "put"): ("Users", {403, 404, 409, 422}),
         ("/api/groups/", "get"): ("Groups", set()),
         (group, "put"): ("Groups", {403, 409, 422}),

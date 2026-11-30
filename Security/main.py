@@ -57,7 +57,7 @@ def main() -> None:
 
         # Existing members apply the Commit. The new member joins via Welcome.
         deliver_commit(result.commit, [peer for peer in members if peer is not alice])
-        groups.accept_welcome(user, result.welcome, expected_inviter=identity(alice))
+        _ = groups.accept_welcome(user, result.welcome, expected_inviter=identity(alice))
         founder = alice.groups[group_id] = result.state
         members.append(user)
         announce(f"Alice added {user.display_name}")
@@ -97,24 +97,24 @@ def main() -> None:
     announce("Alice created the group")
 
     add(bob)
-    say(alice, "Bob, can you see the chat?")
-    say(bob, "Loud and clear.")
-    say(alice, "I'll bring Charlie in.")
+    _ = say(alice, "Bob, can you see the chat?")
+    _ = say(bob, "Loud and clear.")
+    _ = say(alice, "I'll bring Charlie in.")
 
     add(charlie)
-    say(charlie, "Hey everyone. What are we testing?")
-    say(bob, "Whether we all receive each message.")
-    say(alice, "Let's try it with four people.")
+    _ = say(charlie, "Hey everyone. What are we testing?")
+    _ = say(bob, "Whether we all receive each message.")
+    _ = say(alice, "Let's try it with four people.")
 
     add(eve)
-    say(eve, "I'm here for the four-person test.")
-    say(charlie, "I got your message, Eve.")
-    say(bob, "Same here.")
-    say(alice, "Thanks, Eve. That finishes your part.")
-    say(bob, "This is message five in this epoch.")
-    say(eve, "This is message six.")
-    say(charlie, "Message seven triggers our key rotation.")
-    say(alice, "Message eight uses the new epoch.")
+    _ = say(eve, "I'm here for the four-person test.")
+    _ = say(charlie, "I got your message, Eve.")
+    _ = say(bob, "Same here.")
+    _ = say(alice, "Thanks, Eve. That finishes your part.")
+    _ = say(bob, "This is message five in this epoch.")
+    _ = say(eve, "This is message six.")
+    _ = say(charlie, "Message seven triggers our key rotation.")
+    _ = say(alice, "Message eight uses the new epoch.")
 
     # Keep Eve's old state so the demo can check it against a new-epoch message.
     eve_state = eve.groups[group_id]
@@ -127,11 +127,11 @@ def main() -> None:
     announce("Alice removed Eve")
 
     packet = say(alice, "Can everyone remaining read this?")
-    say(bob, "Yes, I received it.")
-    say(charlie, "Me too. Demo complete.")
+    _ = say(bob, "Yes, I received it.")
+    _ = say(charlie, "Me too. Demo complete.")
 
     try:
-        messages.decrypt(eve_state, packet)
+        _ = messages.decrypt(eve_state, packet)
     except ValueError as error:
         print(f"Eve's old state rejected the new message: {error}")
     else:

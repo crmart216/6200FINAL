@@ -78,6 +78,18 @@ def existing_demo_volumes(project: str, volumes: dict[str, str]) -> list[str]:
     return owned
 
 
+def remove_browser_display(project: str) -> None:
+    # The browser service is defined in a temporary launcher override.
+    containers = docker(
+        "container", "ls", "--all", "--quiet",
+        "--filter", f"label=com.docker.compose.project={project}",
+        "--filter", "label=com.docker.compose.service=demo-display", capture=True,
+    ).splitlines()
+    if containers:
+        _ = docker("container", "stop", *containers)
+        _ = docker("container", "rm", *containers)
+
+
 class ResetOptions(argparse.Namespace):
     dry_run: bool = False
     yes: bool = False
@@ -117,7 +129,8 @@ def main() -> int:
                 print("Reset cancelled.")
                 return 1
 
-        _ = docker(*COMPOSE, "down")
+        remove_browser_display(project)
+        _ = docker(*COMPOSE, "--project-name", project, "down")
         # Docker refuses to remove volumes still held by another container.
         # No force flag, pruning, or bind mount deletion is used.
         for volume in existing_demo_volumes(project, volumes):

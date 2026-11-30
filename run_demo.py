@@ -431,7 +431,10 @@ def main() -> int:
         if base is None:
             raise StartupError("Put run_demo.py next to compose.yaml in the project checkout.")
         if not (ROOT / ".env").is_file():
-            raise StartupError("Configure the project .env file from .env.example and set both database passwords.")
+            raise StartupError(
+                "Missing .env. Copy .env.example to .env and replace POSTGRES_PASSWORD and CHAT_APP_PASSWORD "
+                + "with separate random hexadecimal passwords. See README.md for the full demo setup."
+            )
         docker_checks(system, env)
         if args.mode == "native" and system != "Linux":
             raise StartupError("Native display mode requires Linux X11/XWayland. Use --mode browser.")

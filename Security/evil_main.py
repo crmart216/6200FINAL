@@ -10,7 +10,7 @@ from Security.services.group_services.key_services.tree_key_service import TreeK
 from Security.services.message_services.delivery_service import DeliveryService
 from Security.services.message_services.evil_message_service import MessageService
 from Security.models.group_models.managed_group_state import ManagedGroupState
-from Security.mallory import *
+from Security.mallory import MallorySniff
 
 def main() -> None:
     packages = KeyPackageService()
@@ -58,7 +58,7 @@ def main() -> None:
 
         # Existing members apply the Commit. The new member joins via Welcome.
         deliver_commit(result.commit, [peer for peer in members if peer is not alice])
-        groups.accept_welcome(user, result.welcome, expected_inviter=identity(alice))
+        _ = groups.accept_welcome(user, result.welcome, expected_inviter=identity(alice))
         founder = alice.groups[group_id] = result.state
         members.append(user)
         announce(f"Alice added {user.display_name}")
@@ -79,18 +79,6 @@ def main() -> None:
         print(f"{sender.display_name}: {text}  [decrypted by {readers}]")
         return packet
 
-    def add(user: User) -> None:
-            nonlocal founder
-            expected = identity(user)
-            package, = packages.generate_packages(user, expected.credential, 1)
-            result = groups.add_member(alice, founder, package, expected)
-            
-            # Existing members apply the Commit. The new member joins via Welcome.
-            deliver_commit(result.commit, [peer for peer in members if peer is not alice])
-            groups.accept_welcome(user, result.welcome, expected_inviter=identity(alice))
-            founder = alice.groups[group_id] = result.state
-            members.append(user)
-            announce(f"Alice added {user.display_name}")
     def sniffed_Say(sender: User, text: str) -> ApplicationMessage:
         packet = messages.encrypt(sender, sender.groups[group_id], text)
         peers = [peer for peer in members if peer is not sender]
@@ -111,25 +99,25 @@ def main() -> None:
     announce("Alice created the group")
 
     add(bob)
-    say(alice, "Bob, can you see the chat?")
-    say(bob, "Loud and clear.")
-    say(alice, "I'll bring Charlie in.")
+    _ = say(alice, "Bob, can you see the chat?")
+    _ = say(bob, "Loud and clear.")
+    _ = say(alice, "I'll bring Charlie in.")
     print("Mallory has started to network evesdrop")
 
     add(charlie)
-    sniffed_Say(charlie, "Hey everyone. What are we testing?")
-    sniffed_Say(bob, "Whether we all receive each message.")
-    sniffed_Say(alice, "Let's try it with four people.")
-    sniffed_Say(bob, "I hope no one is watching us.")
-    sniffed_Say(alice, "Yea for real.")
-    sniffed_Say(charlie, "Yall goofy asf.")
-    sniffed_Say(alice, "Nah chief")
+    _ = sniffed_Say(charlie, "Hey everyone. What are we testing?")
+    _ = sniffed_Say(bob, "Whether we all receive each message.")
+    _ = sniffed_Say(alice, "Let's try it with four people.")
+    _ = sniffed_Say(bob, "I hope no one is watching us.")
+    _ = sniffed_Say(alice, "Yea for real.")
+    _ = sniffed_Say(charlie, "Yall goofy asf.")
+    _ = sniffed_Say(alice, "Nah chief")
     mallory_sniff.attackerDecrypt(messages, charlie.groups[group_id])
     add(eve)
-    sniffed_Say(eve, "I'm here for the four-person test.")
-    sniffed_Say(charlie, "I got your message, Eve.")
-    sniffed_Say(bob, "Same here.")
-    sniffed_Say(alice, "Thanks, Eve. That finishes your part.")
+    _ = sniffed_Say(eve, "I'm here for the four-person test.")
+    _ = sniffed_Say(charlie, "I got your message, Eve.")
+    _ = sniffed_Say(bob, "Same here.")
+    _ = sniffed_Say(alice, "Thanks, Eve. That finishes your part.")
     mallory_sniff.attackerDecrypt(messages, charlie.groups[group_id])
     
     # Keep Eve's old state so the demo can check it against a new-epoch message.
@@ -143,10 +131,10 @@ def main() -> None:
     announce("Alice removed Eve")
 
     packet = say(alice, "Can everyone remaining read this?")
-    say(bob, "Yes, I received it.")
-    say(charlie, "Me too. Demo complete.")
+    _ = say(bob, "Yes, I received it.")
+    _ = say(charlie, "Me too. Demo complete.")
     try:
-        messages.decrypt(eve_state, packet)
+        _ = messages.decrypt(eve_state, packet)
     except ValueError as error:
         print(f"Eve's old state rejected the new message: {error}")
     else:

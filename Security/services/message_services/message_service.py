@@ -97,7 +97,7 @@ class MessageService:
         state, secrets = self._require_state(state)
         context = self._context(state)
         with _RATCHET_LOCK:
-            chains = []
+            chains: list[SenderRatchet | None] = []
             for leaf, key in enumerate(state.member_signing_keys):
                 if key is None:
                     chains.append(None)

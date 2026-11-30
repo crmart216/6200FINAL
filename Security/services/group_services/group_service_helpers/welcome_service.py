@@ -117,14 +117,16 @@ class WelcomeService:
             data=expected_inviter.signing_public_key
         )
         inviter_key.verify(signature, body)
-        info: _WelcomeInfo = cast(_WelcomeInfo, loads(body))
+        decoded = cast(object, loads(body))
+        info = cast(_WelcomeInfo, decoded)
+        fields = cast(dict[str, object], decoded)
 
         if info["package_id"] != welcome.package_id:
             raise ValueError("Welcome package mismatch.")
         if info["group_id"] in invitee.groups:
             raise ValueError("Group already exists locally.")
 
-        if not isinstance(info["signing_keys"], list) or not isinstance(info["leaves"], list):
+        if not isinstance(fields["signing_keys"], list) or not isinstance(fields["leaves"], list):
             raise ValueError("Welcome signing keys and leaves must be arrays.")
 
         try:
