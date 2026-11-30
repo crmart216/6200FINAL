@@ -1,10 +1,11 @@
 import {useEffect, useRef, useState} from "react";
+import {type DerivationHistory, recordDerivationMessage, recordDerivationSnapshot} from "./derivationHistory";
 import {type Identity, type Message, type Snapshot, parseFrame} from "./protocol";
 import {feedUrl, type DemoClient} from "./useClientDirectory";
 
 export type Peer = {
   alias: string; displayName: string; status: string; registered: boolean;
-  epoch: number | null; snapshot: Snapshot | null; changed: number[];
+  epoch: number | null; snapshot: Snapshot | null; changed: number[]; derivations: DerivationHistory;
 };
 export type ObservedMessage = {client: Identity; frame: Message};
 type Roster = ReadonlyMap<number, string>;
@@ -176,8 +177,7 @@ function observeGroup(group: string, publish: (view: View) => void) {
     socket.addEventListener("message", event => {
       if (!current()) return;
       const frame = parseFrame(event.data);
-      if (frame && (frame.type === "message_sent" || frame.type === "message_received")
-          && frame.stream_id === stream && frame.sequence <= sequence) return;
+      if (frame?.stream_id === stream && frame.sequence <= sequence) return;
       if (!frame || frame.sequence !== sequence + 1 || (stream !== null && stream !== frame.stream_id)) {
         reset("Stream interrupted · Reconnecting");
         return;
@@ -214,14 +214,23 @@ function observeGroup(group: string, publish: (view: View) => void) {
         epoch = frame.snapshot.epoch;
         window.clearTimeout(connection.deadline);
         connection.delay = initialDelay;
-        update(connection, {epoch, snapshot: frame.snapshot, changed: [], status: "Live"});
+        const previous = connection.peer.snapshot?.client.id === identity.id ? connection.peer.derivations : new Map();
+        let derivations = recordDerivationSnapshot(previous, frame.snapshot);
+        for (const message of frame.recent_messages ?? []) {
+          if (message.client_id === identity.id && message.group_id === group && message.epoch === epoch) {
+            derivations = recordDerivationMessage(derivations, message);
+          }
+        }
+        update(connection, {epoch, snapshot: frame.snapshot, changed: [], status: "Live", derivations});
         recordEpoch(epoch, frame.snapshot);
       } else {
         if (!identity || frame.group_id !== group) {
           reset("Snapshot required · Reconnecting");
           return;
         }
+        if (frame.client_id !== undefined && frame.client_id !== identity.id) return;
         if (frame.type === "epoch_applied") {
+          if (epoch !== null && frame.epoch <= epoch) return;
           if (frame.previous_epoch !== epoch || (frame.snapshot && (frame.snapshot.group.id !== group
               || frame.snapshot.client.id !== identity.id || frame.snapshot.epoch !== frame.epoch))) {
             reset("Unexpected epoch update · Reconnecting");
@@ -229,11 +238,16 @@ function observeGroup(group: string, publish: (view: View) => void) {
           }
           epoch = frame.epoch;
           update(connection, {epoch: frame.epoch, snapshot: frame.snapshot ?? connection.peer.snapshot,
-            changed: frame.changed_public_node_ids ?? [], status: frame.snapshot ? "Live" : "Removed from group"});
+            changed: frame.changed_public_node_ids ?? [], status: frame.snapshot ? "Live" : "Removed from group",
+            derivations: frame.snapshot ? recordDerivationSnapshot(connection.peer.derivations, frame.snapshot)
+              : connection.peer.derivations});
           recordEpoch(frame.epoch, frame.snapshot);
           addEvent(connection, frame, `${identity.display_name} applied epoch ${frame.epoch}`,
             frame.snapshot ? `Previous epoch ${frame.previous_epoch ?? "unavailable"}` : "Local tree unavailable");
         } else {
+          if (frame.client_id === identity.id && epoch !== null && frame.epoch <= epoch) {
+            update(connection, {derivations: recordDerivationMessage(connection.peer.derivations, frame)});
+          }
           recordMessage(connection, identity, frame);
         }
       }
@@ -256,7 +270,7 @@ function observeGroup(group: string, publish: (view: View) => void) {
         const connection = connections.get(alias);
         if (!connection) {
           const peer = {alias, displayName: client.display_name, registered: true, status: "Connecting",
-            epoch: null, snapshot: null, changed: []};
+            epoch: null, snapshot: null, changed: [], derivations: new Map()};
           const newConnection = {peer, url, delay: initialDelay};
           connections.set(alias, newConnection);
           connect(newConnection);

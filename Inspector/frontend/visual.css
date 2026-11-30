@@ -50,6 +50,7 @@
 .visual-stat strong { display: block; margin-top: 3px; font-size: clamp(1.15rem, 3vw, 1.65rem); line-height: 1.25; overflow-wrap: anywhere; }
 .visual-layout { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(235px, 1fr); gap: 16px; align-items: start; }
 .visual-aside { display: grid; gap: 16px; }
+.visual-tree-column { display: grid; gap: 16px; min-width: 0; }
 .visual-page .visual-panel { margin: 0; padding: 16px; min-width: 0; }
 .visual-panel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .visual-panel-heading label { display: flex; gap: 8px; align-items: center; }
@@ -101,6 +102,26 @@
 .visual-step code + span { display: block; margin-top: 8px; }
 .visual-step-arrow { margin: 5px 0; color: var(--muted); font-size: .75rem; }
 .visual-page .visual-trace-match { color: var(--mint); }
+.derivation-epochs { display: flex; gap: 24px; margin: 14px 0; }
+.derivation-epochs dt { color: var(--muted); font-size: .78rem; }
+.derivation-epochs dd { margin: 2px 0 0; color: var(--mint); font-size: 1.25rem; font-weight: 700; }
+.derivation-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+.derivation-controls select { display: block; margin: 4px 0 0; width: auto; max-width: min(70vw, 16rem); }
+.derivation-controls button {
+  background: var(--field); color: var(--mint); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .85rem; padding: 8px 10px;
+}
+.derivation-controls button:disabled { color: var(--muted); opacity: .7; }
+.derivation-flow { margin: 16px 0; }
+.derivation-flow .visual-step { background: var(--field); }
+.derivation-inputs, .derivation-outputs { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.derivation-inputs { margin-top: 8px; }
+.derivation-missing { display: block; padding-top: 3px; font-weight: 500; }
+.derivation-generations { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
+.derivation-generation h4 { margin: 0 0 8px; font-size: .9rem; }
+.derivation-outputs > :last-child { grid-column: 1 / -1; }
+.derivation-panel .derivation-gap, .derivation-panel .derivation-link { margin: 0 0 8px; font-size: .78rem; }
+.derivation-panel .derivation-link { color: var(--mint); }
 @media (max-width: 900px) {
   .visual-layout { grid-template-columns: 1fr; }
   .visual-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -110,5 +131,6 @@
   .visual-main { padding: 22px 14px 36px; }
   .visual-trace-grid, .visual-aside, .visual-controls { grid-template-columns: 1fr; }
   .visual-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .derivation-inputs, .derivation-outputs { grid-template-columns: 1fr; }
 }
 @media (max-width: 370px) { .visual-outputs { grid-template-columns: 1fr; } }

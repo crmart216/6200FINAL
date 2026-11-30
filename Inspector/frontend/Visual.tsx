@@ -1,4 +1,5 @@
 import {useEffect, useState, type FormEvent} from "react";
+import {EpochDerivationPanel} from "./EpochDerivationPanel";
 import type {Snapshot, TreeNode} from "./protocol";
 import {useClientDirectory, type DemoClient} from "./useClientDirectory";
 import {useProtocolFeed, type ObservedMessage, type MessageTrace, type Peer} from "./useProtocolFeed";
@@ -182,33 +183,36 @@ function LiveSession({group, available}: {group: string; available: DemoClient[]
       <div className="visual-stat"><span>Occupied leaves</span><strong>{snapshot?.nodes.filter(node => node.occupied).length ?? "—"}</strong></div>
     </div>
     <div className="visual-layout">
-      <section className="visual-panel">
-        <div className="visual-panel-heading"><h2>Public ratchet tree</h2>
-          <label>View as <select value={peer?.alias ?? ""} disabled={!viewers.length} onChange={event => {
-            setViewer(event.target.value);
-            setNodeId(null);
-          }}>
-            {!viewers.length && <option value="">Waiting for snapshots</option>}
-            {viewers.map(item => <option key={item.alias} value={item.alias}>
-              {item.snapshot?.client.display_name}{item.status !== "Live" && " (stale)"}
-            </option>)}
-          </select></label>
-        </div>
-        {snapshot && peer ? <>
-          {peer.status !== "Live" && <p role="status">Stale snapshot · {peer.status}</p>}
-          <p>Epoch {snapshot.epoch} · Labels show each sender’s next generation.</p>
-          <RatchetTree snapshot={snapshot} names={names} changed={peer.changed} selected={selected?.id ?? null}
-            senderLeaf={message?.epoch === snapshot.epoch ? message.sender_leaf : null} onSelect={setNodeId}/>
-          <p className="visual-legend"><span>Mint border · Changed public node</span><span>Violet outline · Sending leaf</span></p>
-        </> : <p className="visual-empty">Waiting for a group snapshot.</p>}
-        {peers.length > 0 && <table className="visual-progress"><caption>Client progress</caption>
-          <thead><tr><th>Client</th><th>Applied epoch</th><th>Connection and snapshot</th></tr></thead>
-          <tbody>{peers.map(item => <tr key={item.alias}>
-            <th scope="row">{item.snapshot?.client.display_name ?? item.displayName}</th>
-            <td>{item.epoch ?? "—"}</td><td><span className={item.status === "Live" ? "visual-live" : ""}>{item.status}</span></td>
-          </tr>)}</tbody>
-        </table>}
-      </section>
+      <div className="visual-tree-column">
+        <section className="visual-panel">
+          <div className="visual-panel-heading"><h2>Public ratchet tree</h2>
+            <label>View as <select value={peer?.alias ?? ""} disabled={!viewers.length} onChange={event => {
+              setViewer(event.target.value);
+              setNodeId(null);
+            }}>
+              {!viewers.length && <option value="">Waiting for snapshots</option>}
+              {viewers.map(item => <option key={item.alias} value={item.alias}>
+                {item.snapshot?.client.display_name}{item.status !== "Live" && " (stale)"}
+              </option>)}
+            </select></label>
+          </div>
+          {snapshot && peer ? <>
+            {peer.status !== "Live" && <p role="status">Stale snapshot · {peer.status}</p>}
+            <p>Epoch {snapshot.epoch} · Labels show each sender’s next generation.</p>
+            <RatchetTree snapshot={snapshot} names={names} changed={peer.changed} selected={selected?.id ?? null}
+              senderLeaf={message?.epoch === snapshot.epoch ? message.sender_leaf : null} onSelect={setNodeId}/>
+            <p className="visual-legend"><span>Mint border · Changed public node</span><span>Violet outline · Sending leaf</span></p>
+          </> : <p className="visual-empty">Waiting for a group snapshot.</p>}
+          {peers.length > 0 && <table className="visual-progress"><caption>Client progress</caption>
+            <thead><tr><th>Client</th><th>Applied epoch</th><th>Connection and snapshot</th></tr></thead>
+            <tbody>{peers.map(item => <tr key={item.alias}>
+              <th scope="row">{item.snapshot?.client.display_name ?? item.displayName}</th>
+              <td>{item.epoch ?? "—"}</td><td><span className={item.status === "Live" ? "visual-live" : ""}>{item.status}</span></td>
+            </tr>)}</tbody>
+          </table>}
+        </section>
+        <EpochDerivationPanel peer={peer} names={names}/>
+      </div>
       <aside className="visual-aside">
         <section className="visual-panel"><h2>Node details</h2>
           {snapshot && selected ? <NodeDetails node={selected} snapshot={snapshot} names={names}/> : <p>Waiting for a tree snapshot.</p>}

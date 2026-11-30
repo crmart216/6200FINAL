@@ -85,6 +85,28 @@ chain secrets and generations, AES-GCM key, and effective nonce from that
 client's ratchet step. Receive cards show values after successful decryption
 and sender signature verification.
 
+The **Epoch and Sender Chain Derivation** panel follows **View as**. **Live
+epoch** comes from that client’s current tree snapshot. Choose an explicit
+**Trace epoch** to keep that epoch on screen while the live tree rotates.
+Choose **Return to live epoch** to follow the tree again. The **Sender** picker
+uses the selected epoch’s leaf positions.
+
+For a two-client rotation check, select Alice’s sender leaf and pin the
+current epoch after the first message. Switch between Alice and Bob in
+**View as** to compare their observations before and after Bob syncs. Send
+six more messages and sync both clients. The live tree and **Live epoch**
+advance while the pinned trace stays on the old chain. Return to live, send
+another message, and sync Bob to see the new generation-zero step on both
+clients. Use **Copy demo capture** in Bob’s chat and paste it into the
+transcript inspector as described below.
+
+The browser remembers up to 12 epochs per client and 64 message steps per
+epoch for the selected group. Reconnecting can add observations from the
+current server snapshot. A group change or page reload clears browser
+history. **Not captured** identifies fields or generations unavailable
+from the selected client. Values in this recorded trace remain separate
+from the later-state capture used for the forward-secrecy demonstration.
+
 In `/visual`, select an observed message, then select and copy the full value
 in the **Message key** field. It contains a `v1.` prefix followed by standard
 Base64 encoding of the 16-byte AES-GCM key and 12-byte effective nonce. The
