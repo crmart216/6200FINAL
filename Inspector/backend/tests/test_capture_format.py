@@ -1,15 +1,24 @@
-from base64 import b64encode
-from datetime import datetime, timezone
+import json
 
-from Inspector.backend.capture import DemoCapture, Metadata, ReceiveLeaf
+import pytest
+
+from typing import cast
+
+from Client.inspection.demo_capture import encode_capture
+from Inspector.backend.capture import CapturedPair
+from Security.models.group_models.group_state import GroupCipher
 
 
-def test_round_trip_and_cutoff() -> None:
-    key = b64encode(bytes(range(32))).decode("ascii")
-    meta = Metadata(user_id="id", display_name="Alice", group_id="group", group_name="demo",
-                    applied_epoch=2, captured_at=datetime.now(timezone.utc), last_transcript_index=7)
-    capture = DemoCapture(format_version="1", metadata=meta, epoch_transcript_hash=key,
-                          sender_data_secret=key, leaves=(None, ReceiveLeaf(
-                              public_signing_key=key, chain_secret=key, next_generation=4)))
-    assert DemoCapture.model_validate_json(capture.model_dump_json()) == capture
-    assert [meta.relation(i) for i in (6, 7, 8)] == ["Before T", "Before T", "After T"]
+def test_capture_only_contains_the_group_pair() -> None:
+    cipher = GroupCipher(bytes(32), bytes(12))
+    encoded = encode_capture(cipher)
+    assert set(cast(dict[str, object], json.loads(encoded))) == {"key", "nonce"}
+    assert CapturedPair.model_validate_json(encoded).cipher() == cipher
+
+
+@pytest.mark.parametrize(("field", "value"), [("key", "bad"), ("nonce", "YQ=="), ("key", "é")])
+def test_invalid_base64_or_length_has_a_safe_error(field: str, value: str) -> None:
+    pair = CapturedPair.model_validate_json(encode_capture(GroupCipher(bytes(32), bytes(12))))
+    invalid = CapturedPair.model_validate({**pair.model_dump(), field: value})
+    with pytest.raises(ValueError, match=field):
+        _ = invalid.cipher()

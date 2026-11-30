@@ -26,9 +26,13 @@ On Linux the launcher tries native X11 or XWayland when `xauth` and
 back to the browser desktop when the native check fails. On macOS and Windows
 it uses the browser desktop. Open the printed desktop URL and use the printed
 password if prompted. With the Inspector enabled, open
-`http://127.0.0.1:8766/` for the transcript inspector or
-`http://127.0.0.1:8766/visual` for the live protocol view. Press Ctrl+C in the
-launcher terminal to stop the demo.
+`http://127.0.0.1:8766/` for Malory's transcript inspector. Press Ctrl+C in
+the launcher terminal to stop the demo.
+
+The default Compose project is `6200-insecure`. Use fresh volumes from this
+build. Use a separate `COMPOSE_PROJECT_NAME` if a secure demo already uses
+that project name. See the [disclosure rehearsal](Inspector/README.md) for
+the steps to verify messages sent before and after T.
 
 ## Reset the demo
 
@@ -76,13 +80,13 @@ exit nonzero.
 
 ## Project overview
 
-This course project demonstrates forward-secure group messaging. Clients
-apply authenticated membership changes to establish new epochs and advance
-sender chains as they exchange encrypted messages.
+This branch is the intentionally insecure coursework build. Each group
+uses one fixed key and nonce for its lifetime. Disclosing the pair at T
+allows the Inspector to open archived messages from before and after T,
+including ciphertext sent after a member's removal.
 
-- `Client/` contains the desktop client, local state, and demo protocol feed.
-- `Inspector/` contains the browser tools for inspecting ciphertext and
-  visualizing recorded protocol operations.
-- `Security/` contains the group key schedule, tree updates, and message ratchets.
+- `Client/` contains the desktop client, local state, and demo capture.
+- `Inspector/` contains the browser tool for inspecting and decrypting archived ciphertext.
+- `Security/` contains the fixed-pair cipher and authenticated invitation packaging.
 - `Server/` contains the FastAPI service and PostgreSQL migrations for
   registration, membership delivery, and ciphertext archives.

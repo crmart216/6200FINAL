@@ -15,7 +15,7 @@ from Security.models.key_models.key_package import PrivateKeyPackage, PublicKeyP
 from Security.models.key_models.protocols.application_message import ApplicationMessage
 from ..models.messaging.chat import ChatEntry
 from ..membership.membership_codec import decode_publication, encode_publication
-from ..models.groups.membership import AppliedMembership, StagedMembership
+from ..models.groups.membership import AppliedMembership, LeafRoster, StagedMembership
 from ..models.groups.group_summary import GroupSummary
 from ..models.groups.local_group import GroupStatus, LocalGroup
 from ..models.accounts.local_identity import LocalIdentity
@@ -40,9 +40,9 @@ class ClientStateStore:
             _ = self._connection.execute("BEGIN IMMEDIATE")
             row = cast(tuple[int], self._connection.execute("PRAGMA user_version").fetchone())
             version = row[0]
-            if version == 6:
+            if version == 7:
                 return
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise RuntimeError(f"Unsupported client database schema version: {version}")
             if version == 0:
                 _ = self._connection.execute("""
@@ -76,7 +76,6 @@ class ClientStateStore:
                         signing_public_key BLOB NOT NULL,
                         signature BLOB NOT NULL,
                         init_private_key BLOB NOT NULL,
-                        leaf_private_key BLOB NOT NULL,
                         PRIMARY KEY (user_id, invitation_id)
                     )
                     """)
@@ -96,17 +95,23 @@ class ClientStateStore:
                     CREATE TABLE applied_membership_delivery (delivery_id TEXT PRIMARY KEY)
                     """)
             if version < 5:
-                _ = self._connection.execute("""CREATE TABLE chat_epoch (
-                    gid TEXT, epoch INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(gid,epoch))""")
                 _ = self._connection.execute("""CREATE TABLE chat_entry (
                     gid TEXT, mid TEXT, epoch INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL,
                     metadata BLOB NOT NULL, ciphertext BLOB NOT NULL, idx INTEGER, PRIMARY KEY(gid,mid),
                     UNIQUE(gid,idx))""")
                 _ = self._connection.execute("CREATE UNIQUE INDEX pending_chat ON chat_entry(gid) WHERE idx IS NULL")
-            _ = self._connection.execute("ALTER TABLE chat_entry ADD COLUMN replaces TEXT")
-            _ = self._connection.execute("DROP INDEX pending_chat")
-            _ = self._connection.execute("CREATE UNIQUE INDEX chat_replacement ON chat_entry(gid,replaces)")
-            _ = self._connection.execute("PRAGMA user_version = 6")
+            if version < 6:
+                _ = self._connection.execute("ALTER TABLE chat_entry ADD COLUMN replaces TEXT")
+                _ = self._connection.execute("DROP INDEX pending_chat")
+                _ = self._connection.execute("CREATE UNIQUE INDEX chat_replacement ON chat_entry(gid,replaces)")
+            columns = cast(list[tuple[int, str, str, int, object, int]], self._connection.execute(
+                "PRAGMA table_info(local_invitation_package)").fetchall())
+            if any(column[1] == "leaf_private_key" for column in columns):
+                _ = self._connection.execute("ALTER TABLE local_invitation_package DROP COLUMN leaf_private_key")
+            _ = self._connection.execute("DROP TABLE IF EXISTS chat_epoch")
+            _ = self._connection.execute("""CREATE TABLE membership_roster (
+                group_id TEXT, revision INTEGER, roster TEXT NOT NULL, PRIMARY KEY(group_id, revision))""")
+            _ = self._connection.execute("PRAGMA user_version = 7")
 
     def load_identity(self) -> LocalIdentity | None:
         cursor = self._connection.execute("""
@@ -236,7 +241,6 @@ class ClientStateStore:
         if (
             public.package_id != private.package_id
             or public.init_public_key != private.init_private_key.public_key().public_bytes_raw()
-            or public.leaf_public_key != private.leaf_private_key.public_key().public_bytes_raw()
         ):
             raise ValueError("The invitation package keys do not match.")
         with self._connection:
@@ -244,14 +248,14 @@ class ClientStateStore:
                 """
                 INSERT INTO local_invitation_package (
                     user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
-                    signing_public_key, signature, init_private_key, leaf_private_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    signing_public_key, signature, init_private_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, invitation_id) DO NOTHING
                 """,
                 (
                     record.user_id, str(record.invitation_id), public.package_id, public.credential,
                     public.init_public_key, public.leaf_public_key, public.signing_public_key, public.signature,
-                    private.init_private_key.private_bytes_raw(), private.leaf_private_key.private_bytes_raw(),
+                    private.init_private_key.private_bytes_raw(),
                 ),
             )
             saved = self.load_invitation_package(record.user_id, record.invitation_id)
@@ -263,7 +267,7 @@ class ClientStateStore:
         cursor = self._connection.execute(
             """
             SELECT user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
-                   signing_public_key, signature, init_private_key, leaf_private_key
+                   signing_public_key, signature, init_private_key
             FROM local_invitation_package WHERE user_id = ? AND invitation_id = ?
             """,
             (user_id, str(invitation_id)),
@@ -274,7 +278,7 @@ class ClientStateStore:
         cursor = self._connection.execute(
             """
             SELECT user_id, invitation_id, package_id, credential, init_public_key, leaf_public_key,
-                   signing_public_key, signature, init_private_key, leaf_private_key
+                   signing_public_key, signature, init_private_key
             FROM local_invitation_package WHERE user_id = ? AND package_id = ?
             """,
             (user_id, package_id),
@@ -291,18 +295,12 @@ class ClientStateStore:
             case (
                 str() as owner, str() as invitation_id, str() as package_id, bytes() as credential,
                 bytes() as init_public, bytes() as leaf_public, bytes() as signing_public, bytes() as signature,
-                bytes() as init_private, bytes() as leaf_private,
+                bytes() as init_private,
             ):
                 try:
-                    private = PrivateKeyPackage(
-                        package_id, X25519PrivateKey.from_private_bytes(init_private),
-                        X25519PrivateKey.from_private_bytes(leaf_private),
-                    )
+                    private = PrivateKeyPackage(package_id, X25519PrivateKey.from_private_bytes(init_private))
                     public = PublicKeyPackage(package_id, credential, init_public, leaf_public, signing_public, signature)
-                    if (
-                        private.init_private_key.public_key().public_bytes_raw() == init_public
-                        and private.leaf_private_key.public_key().public_bytes_raw() == leaf_public
-                    ):
+                    if private.init_private_key.public_key().public_bytes_raw() == init_public:
                         return LocalInvitationPackage(owner, UUID(invitation_id), public, private)
                 except ValueError:
                     pass
@@ -379,9 +377,9 @@ class ClientStateStore:
                 """,
                 (group_id, user_id, membership.epoch, dumps(membership.roster), membership.active),
             )
-            # Retire previous secrets when the replacement state is committed.
-            _ = self._connection.execute("DELETE FROM chat_epoch WHERE gid=? AND epoch<?",
-                                         (group_id, membership.epoch))
+            if membership.active:
+                _ = self._connection.execute("INSERT INTO membership_roster VALUES (?,?,?)",
+                                             (group_id, membership.epoch, dumps(membership.roster)))
             if delivery_id is not None:
                 _ = self._connection.execute(
                     "INSERT INTO applied_membership_delivery VALUES (?)", (str(delivery_id),)
@@ -390,10 +388,12 @@ class ClientStateStore:
                 _ = self._connection.execute("DELETE FROM staged_membership WHERE group_id = ?", (group_id,))
         return True
 
-    def chat_snapshot(self, gid: str, epoch: int) -> bytes | None:
-        row = cast(tuple[bytes] | None, self._connection.execute(
-            "SELECT snapshot FROM chat_epoch WHERE gid=? AND epoch=?", (gid, epoch)).fetchone())
-        return row[0] if row else None
+    def roster_at(self, group: GroupSummary, revision: int) -> LeafRoster | None:
+        if revision == 0:
+            return (group.founder_id,)
+        row = cast(tuple[str] | None, self._connection.execute(
+            "SELECT roster FROM membership_roster WHERE group_id=? AND revision=?", (group.id, revision)).fetchone())
+        return tuple(cast(list[str | None], loads(row[0]))) if row else None
 
     def chat_entries(self, gid: str, *, include_replaced: bool = False) -> list[ChatEntry]:
         rows = cast(list[tuple[str, int, str, str, bytes, bytes, int | None, str | None]], self._connection.execute(
@@ -406,16 +406,14 @@ class ClientStateStore:
                           UUID(replaces) if replaces else None)
                 for mid, epoch, sender, body, metadata, ciphertext, idx, replaces in rows]
 
-    def save_chat(self, entry: ChatEntry, before: bytes | None, after: bytes) -> None:
+    def save_chat(self, entry: ChatEntry, applied_epoch: int) -> bool:
         packet = entry.packet
         gid = packet.group_id
         with self._connection:
             _ = self._connection.execute("BEGIN IMMEDIATE")
-            if self.chat_snapshot(gid, packet.epoch) != before:
-                raise ValueError("Chat advanced in another window. Sync and retry.")
             membership = self.load_membership(gid)
-            applied_epoch = membership.epoch if membership else 0
-            if applied_epoch != packet.epoch or (membership and not membership.active):
+            current = membership.epoch if membership else 0
+            if current != applied_epoch or (membership and not membership.active):
                 raise ValueError("Group membership advanced. Sync and retry.")
             if entry.index is None:
                 pending = [item for item in self.chat_entries(gid) if item.index is None]
@@ -425,10 +423,16 @@ class ClientStateStore:
                 elif (len(pending) != 1 or pending[0].id != entry.replaces
                       or pending[0].packet.epoch >= packet.epoch):
                     raise ValueError("The pending message changed before recovery.")
-            _ = self._connection.execute("INSERT INTO chat_entry VALUES(?,?,?,?,?,?,?,?,?)",
+            inserted = self._connection.execute(
+                "INSERT INTO chat_entry VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(gid,mid) DO NOTHING",
                 (gid, str(entry.id), packet.epoch, entry.sender, entry.body, packet.encrypted_sender_data,
                  packet.ciphertext, entry.index, str(entry.replaces) if entry.replaces else None))
-            _ = self._connection.execute("INSERT OR REPLACE INTO chat_epoch VALUES(?,?,?)", (gid,packet.epoch,after))
+            if inserted.rowcount == 1:
+                return True
+            existing = next((item for item in self.chat_entries(gid, include_replaced=True) if item.id == entry.id), None)
+            if existing != entry:
+                raise ValueError("Chat entry differs from the previously saved envelope.")
+            return False
 
     def confirm_chat(self, entry: ChatEntry, index: int) -> bool:
         envelope = (entry.packet.group_id, str(entry.id), entry.packet.epoch,

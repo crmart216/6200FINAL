@@ -4,14 +4,12 @@ import json
 from base64 import b64encode
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import astuple, replace
 from pathlib import Path
 from typing import TypedDict, cast
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from Security.models.user import User
@@ -22,7 +20,6 @@ from Client.backend.client_backend import ClientBackend
 from Client.identity.service import IdentityService
 from Client.models.accounts.local_identity import LocalIdentity
 from Client.models.accounts.user_profile import UserProfile
-from Client.inspection.protocol_events import ProtocolFeed
 from Client.storage.state_store import ClientStateStore
 
 
@@ -75,7 +72,7 @@ class Relay:
 
     @contextmanager
     def open(
-        self, user_id: str, demo_capture: bool = False, *, protocol_feed: ProtocolFeed | None = None,
+        self, user_id: str, demo_capture: bool = False,
     ) -> Generator[tuple[ClientBackend, ClientStateStore], None, None]:
         identity_service = IdentityService()
         store = ClientStateStore(self.directory / user_id)
@@ -86,7 +83,7 @@ class Relay:
                 store.save_pending_identity(identity)
                 store.save_registered_identity(user_id, user_id)
                 self.identities[user_id] = identity
-            yield ClientBackend(store, identity_service, api, "ws://example.test", demo_capture, protocol_feed), store
+            yield ClientBackend(store, identity_service, api, "ws://example.test", demo_capture), store
         finally:
             api.close()
             store.close()
@@ -109,7 +106,7 @@ class Relay:
         if path[-2:] == ["messages", "status"]:
             epoch = int(request.url.params["epoch"])
             return httpx.Response(200, json={"group_id": path[1], "epoch": epoch,
-                "active_epoch": max(self.publications, default=0), "accepted": 0, "limit": 7})
+                "active_epoch": max(self.publications, default=0), "accepted": 0})
         if path[-1:] == ["messages"]:
             return httpx.Response(200, json=[])
         if path == ["users"]:
@@ -211,9 +208,7 @@ def test_reconnect_retry_and_duplicate_welcome(tmp_path: Path) -> None:
         assert bob.group_members(group.id) == ("alice", "bob")
         bob_state = bob.restore_group_state(group.id)
         assert bob_state.epoch == alice_state.epoch == 1
-        assert bob_state.transcript_hash == alice_state.transcript_hash
-        assert bob_state.epoch_secrets is not None and alice_state.epoch_secrets is not None
-        assert astuple(bob_state.epoch_secrets) == astuple(alice_state.epoch_secrets)
+        assert bob_state.cipher == alice_state.cipher
     assert len(relay.inbox) == 1
     assert len(relay.acknowledged) == 2
 
@@ -238,17 +233,15 @@ def test_defer_gap_and_exclude_removed_member(tmp_path: Path) -> None:
         alice.remove_member(group.id, "bob")
         new_state = alice.restore_group_state(group.id)
         assert new_state.epoch == old_state.epoch + 1
-        assert old_state.epoch_secrets is not None and new_state.epoch_secrets is not None
-        assert old_state.epoch_secrets.encryption_secret != new_state.epoch_secrets.encryption_secret
+        assert old_state.cipher == new_state.cipher
         key = Ed25519PrivateKey.from_private_bytes(relay.identities["alice"].signing_private_key)
-        messages = MessageService()
-        encrypted = messages.encrypt(User("alice", "Alice", key), new_state, "Founder only")
-        with pytest.raises(ValueError, match="epoch mismatch"):
-            _ = messages.decrypt(old_state, encrypted)
-        with pytest.raises(InvalidTag):
-            _ = messages.decrypt(old_state, replace(encrypted, epoch=old_state.epoch))
+        mid = uuid4()
+        encrypted = MessageService.encrypt(User("alice", "Alice", key), new_state, mid, "Founder only")
+        assert MessageService.decrypt(old_state.cipher, encrypted, mid) == ("alice", "Founder only")
         assert bob.sync_membership().applied == 1
         assert bob.list_groups() == []
+        with pytest.raises(ValueError, match="no longer a member"):
+            _ = bob.restore_group_state(group.id)
         assert relay.inbox[-1]["kind"] == "removed" and relay.inbox[-1]["payload"] == ""
     with relay.open("bob") as (bob, _):
         assert bob.list_groups() == []

@@ -187,7 +187,7 @@ def _membership_items(value: object) -> list[MembershipDelivery]:
         row = _object(entry)
         kind, epoch, leaves = row.get("kind"), row.get("epoch"), row.get("leaf_user_ids")
         if (
-            kind not in ("commit", "welcome", "removed", "rotation") or type(epoch) is not int or epoch < 1
+            kind not in ("commit", "welcome", "removed") or type(epoch) is not int or epoch < 1
             or not isinstance(leaves, list)
         ):
             raise ValueError
@@ -430,8 +430,8 @@ class ApiClient:
                     raise ValueError
                 return item
 
-            result = ArchiveStatus(number("active_epoch"), number("epoch"), number("accepted"), number("limit"))
-            if data.get("group_id") != group_id or result.epoch != epoch or result.active_epoch < epoch or not result.limit:
+            result = ArchiveStatus(number("active_epoch"), number("epoch"), number("accepted"))
+            if data.get("group_id") != group_id or result.epoch != epoch or result.active_epoch < epoch:
                 raise ValueError
             return result
 

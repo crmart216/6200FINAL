@@ -51,13 +51,14 @@ class KeyPackageService:
         for _ in range(count):
             package_id: str = uuid4().hex
             init_key: X25519PrivateKey = X25519PrivateKey.generate()
-            leaf_key: X25519PrivateKey = X25519PrivateKey.generate()
+            # The signed public package still uses the existing directory wire format.
+            leaf_public = X25519PrivateKey.generate().public_key().public_bytes_raw()
 
             unsigned: PublicKeyPackage = PublicKeyPackage(
                 package_id=package_id,
                 credential=credential,
                 init_public_key=init_key.public_key().public_bytes_raw(),
-                leaf_public_key=leaf_key.public_key().public_bytes_raw(),
+                leaf_public_key=leaf_public,
                 signing_public_key=signing_public_key,
             )
             signature: bytes = signing_key.sign(data=unsigned.serialize_unsigned())
@@ -66,7 +67,6 @@ class KeyPackageService:
             private_packages[package_id] = PrivateKeyPackage(
                 package_id=package_id,
                 _init_private_key=init_key,
-                _leaf_private_key=leaf_key,
             )
 
         user.private_packages.update(private_packages)

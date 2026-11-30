@@ -71,7 +71,7 @@ def wait_for_chat(worker: SignupWorker, action: str, count: int) -> ChatResult:
     pytest.fail(f"Missing {action} chat result with {count} entries")
 
 
-def test_worker_live_and_reopen_catch_up_across_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_worker_live_and_reopen_catch_up_without_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     relay = ChatRelay(tmp_path)
     gid = joined(relay, "bob")
     bob_hints = SyncHints()
@@ -109,7 +109,7 @@ def test_worker_live_and_reopen_catch_up_across_rotation(tmp_path: Path, monkeyp
         assert caught_up.history == expected
         assert caught_up.history is not None
         assert [entry.index for entry in caught_up.history] == list(range(1, 9))
-        assert [entry.packet.epoch for entry in caught_up.history] == [1] * 7 + [2]
+        assert [entry.packet.epoch for entry in caught_up.history] == [1] * 8
         bob.request_chat(ChatRequest(gid, "sync"))
         assert wait_for_chat(bob, "sync", 8).history == expected
 

@@ -22,7 +22,6 @@ from Client.models.groups.membership import MembershipSyncResult
 from Client.models.invitations.server_invitation import ServerInvitation
 from Client.models.invitations.types import InvitationDecision
 from Client.models.accounts.user_profile import UserProfile
-from Client.inspection.protocol_snapshot import ProtocolSnapshot
 from Client.backend.prototype_backend import PrototypeBackend
 from Client.ui.client_frontend import ClientFrontend
 from Client.ui.signup_frontend import GroupLists, SignupController, SignupFrontend, SignupState, SignupWorker
@@ -176,8 +175,6 @@ class FakeBackend:
     def chat_epoch(self, group_id: str) -> int:
         raise AssertionError(group_id)
 
-    def protocol_snapshot(self, group_id: str) -> ProtocolSnapshot | None:
-        raise AssertionError(group_id)
 
 
 @contextmanager

@@ -26,13 +26,13 @@ restart-safe acceptance, and Tkinter reconciliation after a failed decision.
 Membership coverage exercises durable publication, reconnect replay, epoch
 ordering, and exclusion of a removed member from the next epoch.
 
-Encrypted chat tests exercise archive ordering, exact-envelope retries, and ratchet recovery after restart.
+Encrypted chat tests exercise archive ordering, exact-envelope retries, and fixed-pair restoration after restart.
 
-Rotation tests cover durable publication replay, exact archived retries,
-stale-send recovery, and offline catch-up across a membership commit.
+Roster-change tests cover durable publication replay, exact archived retries,
+stale-send recovery, and offline catch-up across a membership update.
 
 Live chat tests exercise the worker and controller, a local WebSocket listener,
-notification failures, and archive catch-up across rotation.
+notification failures, and archive catch-up after restart.
 
 Configured startup tests cover first registration, saved identity restore,
 and offline pending signup recovery.

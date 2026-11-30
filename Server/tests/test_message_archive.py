@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from Security.models.user import User as ClientUser
 from Server.models import ChatGroup, Message
 from Server.schemas.archive_receipt import ArchiveReceipt
-from Server.schemas.membership_delivery import MembershipInboxItem
 from Server.schemas.transcript_entry import TranscriptEntry
 from pydantic import TypeAdapter
 from .test_user_directory_and_key_packages import (
@@ -116,10 +115,12 @@ def test_current_and_historical_access_and_group_scope(client: TestClient, bob: 
     for suffix in ("", "/1", "/2", "/999"):
         assert client.get(MESSAGES + suffix, headers=bob_headers).status_code == 403
     assert client.put(f"{MESSAGES}/{uuid4()}", headers=bob_headers, json=packet(2)).status_code == 403
-    # A closed epoch permits exact retries and rejects new IDs.
-    rejected = client.put(f"{MESSAGES}/{uuid4()}", headers=bob_headers, json=packet(1))
+    assert client.put(f"{MESSAGES}/{uuid4()}", headers=bob_headers, json=packet(1)).status_code == 403
+    assert client.put(f"{MESSAGES}/{second}", headers=bob_headers, json=packet(1)).status_code == 403
+    # A continuing member can retry an immutable envelope from the prior roster.
+    rejected = client.put(f"{MESSAGES}/{uuid4()}", headers=alice_headers, json=packet(1))
     assert rejected.status_code == 409 and rejected.headers["X-Archive-Rejection"] == "epoch-closed"
-    assert client.put(f"{MESSAGES}/{second}", headers=bob_headers, json=packet(1)).status_code == 200
+    assert client.put(f"{MESSAGES}/{second}", headers=alice_headers, json=packet(1)).status_code == 200
     second_epoch = client.get(MESSAGES + "/status?epoch=1", headers=alice_headers)
     assert second_epoch.status_code == 200 and second_epoch.json()["accepted"] == 1
     third = uuid4()
@@ -157,82 +158,15 @@ def test_concurrent_allocations_and_identical_retries(client: TestClient, engine
 
 
 @pytest.mark.parametrize("engine", ["postgres"], indirect=True)
-def test_seventh_slot_race_and_atomic_rotation(client: TestClient, bob: ClientUser) -> None:
+def test_transcript_keeps_growing_without_a_roster_change(client: TestClient, bob: ClientUser) -> None:
     setup_group(client)
-    invitation = claimed_invitation(client, "demo", bob)
-    welcome = {"delivery_id": str(uuid4()), "recipient_user_id": "bob", "kind": "welcome", "payload": "eA=="}
-    assert client.put(f"{GROUP}/epochs/1", headers=auth("alice"), json={
-        "member_user_ids": ["alice", "bob"], "invitation_id": str(invitation),
-        "membership": {"leaf_user_ids": ["alice", "bob"], "deliveries": [welcome]},
-    }).status_code == 200
-    for _ in range(6):
-        assert client.put(f"{MESSAGES}/{uuid4()}", headers=auth("alice"), json=packet(1)).status_code == 200
-    gate = Barrier(2)
-
-    def send(user: str) -> tuple[str, UUID, int, str | None]:
-        mid = uuid4()
-        _ = gate.wait(timeout=5)
-        response = client.put(f"{MESSAGES}/{mid}", headers=auth(user), json=packet(1))
-        return user, mid, response.status_code, response.headers.get("X-Archive-Rejection")
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        winner, loser = sorted(pool.map(send, ("alice", "bob")), key=lambda item: item[2])
-    assert winner[2:] == (200, None) and loser[2:] == (409, "epoch-full")
-
-    rotation = {"delivery_id": str(uuid4()), "recipient_user_id": "bob", "kind": "rotation", "payload": "cg=="}
-    epoch = f"{GROUP}/epochs/2"
-
-    def rotate(members: list[str], leaves: list[str | None], caller: str = "alice") -> int:
-        return client.put(epoch, headers=auth(caller), json={
-            "member_user_ids": members, "membership": {"leaf_user_ids": leaves, "deliveries": [rotation]},
-        }).status_code
-
-    assert rotate(["alice", "bob"], ["alice", "bob"], "bob") == 403
-    assert rotate(["alice"], ["alice", None]) == 422
-    assert rotate(["alice", "bob"], ["bob", "alice"]) == 422
-    status = MESSAGES + "/status"
-    assert client.get(status, headers=auth("bob")).json()["active_epoch"] == 1
-    inbox = "/api/membership-inbox"
-    inbox_adapter = TypeAdapter(list[MembershipInboxItem])
-    assert [item.kind for item in inbox_adapter.validate_json(
-        client.get(inbox, headers=auth("bob")).content
-    )] == ["welcome"]
-    assert rotate(["alice", "bob"], ["alice", "bob"]) == 200
-    assert rotate(["alice", "bob"], ["alice", "bob"]) == 200
-    assert [item.kind for item in inbox_adapter.validate_json(
-        client.get(inbox, headers=auth("bob")).content
-    )] == ["welcome", "rotation"]
-    assert client.get(status + "?epoch=1", headers=auth("bob")).json() == {
-        "group_id": "demo", "epoch": 1, "active_epoch": 2, "accepted": 7, "limit": 7,
+    publish(client, 1, ["alice", "bob"], claimed_invitation(client, "demo", bob))
+    for number in range(1, 13):
+        sender = "alice" if number % 2 else "bob"
+        response = client.put(f"{MESSAGES}/{uuid4()}", headers=auth(sender), json=packet(1))
+        assert response.status_code == 200 and response.json()["transcript_index"] == number
+    assert client.get(MESSAGES + "/status", headers=auth("bob")).json() == {
+        "group_id": "demo", "epoch": 1, "active_epoch": 1, "accepted": 12,
     }
-    user, mid, _, _ = winner
-    replay = client.put(f"{MESSAGES}/{mid}", headers=auth(user), json=packet(1))
-    assert replay.status_code == 200 and replay.json()["transcript_index"] == 7
-    stale = client.put(f"{MESSAGES}/{loser[1]}", headers=auth(loser[0]), json=packet(1))
-    assert stale.status_code == 409 and stale.headers["X-Archive-Rejection"] == "epoch-closed"
-
-
-@pytest.mark.parametrize("engine", ["postgres"], indirect=True)
-def test_rotation_preserves_legacy_over_limit_history(client: TestClient, engine: Engine) -> None:
-    setup_group(client)
-    with Session(engine) as db, db.begin():
-        group = db.get_one(ChatGroup, "demo")
-        for index in range(1, 9):
-            db.add(Message(group_id="demo", message_id=uuid4(), transcript_index=index,
-                           epoch=0, encrypted_sender_data=b"m", ciphertext=b"c"))
-        group.next_transcript_index = 9
-
-    headers = auth("alice")
-    rejected = client.put(f"{MESSAGES}/{uuid4()}", headers=headers, json=packet())
-    assert rejected.headers["X-Archive-Rejection"] == "epoch-full"
-    assert client.put(f"{GROUP}/epochs/1", headers=headers, json={
-        "member_user_ids": ["alice"],
-        "membership": {"leaf_user_ids": ["alice"], "deliveries": [
-            {"delivery_id": str(uuid4()), "recipient_user_id": "alice", "kind": "rotation", "payload": "cg=="},
-        ]},
-    }).status_code == 200
-    assert client.get(MESSAGES + "/status?epoch=0", headers=headers).json()["accepted"] == 8
-    new = client.put(f"{MESSAGES}/{uuid4()}", headers=headers, json=packet(1))
-    assert new.status_code == 200 and new.json()["transcript_index"] == 9
-    entries = TypeAdapter(list[TranscriptEntry]).validate_json(client.get(MESSAGES, headers=headers).content)
-    assert [entry.transcript_index for entry in entries] == list(range(1, 10))
+    entries = TypeAdapter(list[TranscriptEntry]).validate_json(client.get(MESSAGES, headers=auth("bob")).content)
+    assert [entry.transcript_index for entry in entries] == list(range(1, 13))

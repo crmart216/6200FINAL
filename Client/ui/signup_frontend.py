@@ -3,7 +3,6 @@
 import sqlite3
 import tkinter as tk
 from collections.abc import Callable
-from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -25,8 +24,6 @@ from ..models.groups.membership import MembershipSyncResult
 from ..models.invitations.server_invitation import ServerInvitation
 from ..models.invitations.types import InvitationDecision
 from ..models.accounts.user_profile import UserProfile
-from ..inspection.protocol_events import ProtocolFeed, SnapshotStart
-from ..inspection.protocol_snapshot import ProtocolSnapshot
 from . import APP_TITLE
 
 
@@ -61,7 +58,6 @@ class SignupBackend(ChatBackend, Protocol):
 
     def group_members(self, group_id: str) -> tuple[str, ...]: ...
 
-    def protocol_snapshot(self, group_id: str) -> ProtocolSnapshot | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,29 +218,10 @@ _CHAT_INPUT_ERRORS = {
     "Sync the selected group before capturing.",
     "Enter a message.",
     "Retry the pending message before sending another.",
-    "A newer epoch is published. Sync before sending.",
-    "Epoch rotation is required. Sync to publish or wait for the founder.",
-    "Apply the newer epoch before recovering this send.",
+    "A newer roster is published. Sync before sending.",
+    "Apply the newer roster before recovering this send.",
     "You are no longer a member of this group.",
 }
-
-
-@dataclass(frozen=True, slots=True)
-class _SnapshotRequest:
-    group_id: str
-    response: Future[SnapshotStart | None]
-
-    def resolve(self, backend: SignupBackend, feed: ProtocolFeed | None) -> None:
-        if self.response.set_running_or_notify_cancel():
-            try:
-                snapshot = backend.protocol_snapshot(self.group_id)
-                start = None if snapshot is None else (
-                    feed.start(snapshot) if feed is not None else SnapshotStart(snapshot, 0)
-                )
-            except Exception as error:
-                self.response.set_exception(error)
-            else:
-                self.response.set_result(start)
 
 
 class SignupWorker:
@@ -254,16 +231,13 @@ class SignupWorker:
         self, open_backend: Callable[[], AbstractContextManager[SignupBackend]],
         hints: SyncHints | None = None,
         display_name: str | None = None,
-        *,
-        protocol_feed: ProtocolFeed | None = None,
     ) -> None:
         self.results: Queue[SignupResult | DirectoryResult | GroupResult | InvitationResult | MembershipResult | ChatResult] = Queue()
         self._requests: Queue[
             str | _Command | GroupRequest | InviteRequest | DecisionRequest | MembershipRequest
-            | ChatRequest | _SnapshotRequest | None
+            | ChatRequest | None
         ] = Queue()
         self._hints: SyncHints | None = hints
-        self._protocol_feed: ProtocolFeed | None = protocol_feed
         self._next_reconcile: float = 0.0
         self._known_groups: GroupLists | None = None
         self._stopping: Event = Event()
@@ -293,11 +267,6 @@ class SignupWorker:
 
     def request_chat(self, request: ChatRequest) -> None:
         self._requests.put(request)
-
-    def request_protocol_snapshot(self, group_id: str) -> Future[SnapshotStart | None]:
-        response: Future[SnapshotStart | None] = Future()
-        self._requests.put(_SnapshotRequest(group_id, response))
-        return response
 
     def close(self) -> None:
         if not self._stopping.is_set():
@@ -346,8 +315,6 @@ class SignupWorker:
                         self.results.put(self._chat(backend, request))
                         if request.action != "history":
                             self._refresh_active_groups(backend)
-                    elif isinstance(request, _SnapshotRequest):
-                        request.resolve(backend, self._protocol_feed)
                     elif isinstance(request, (InviteRequest, DecisionRequest)) or request is _Command.REFRESH_INVITATIONS:
                         self.results.put(self._invitations(backend, request))
                     else:
@@ -426,9 +393,7 @@ class SignupWorker:
         sync = backend.sync_chat(group_id)
         if backend.chat_epoch(group_id) != epoch:
             self._notify(backend, group_id)
-        if sync.waiting_for_founder:
-            return "Waiting for the founder to rotate. Sync again before sending."
-        if sync.other_epoch or sync.deferred_membership or sync.missing_generation or sync.missing_packet:
+        if sync.other_epoch or sync.deferred_membership or sync.missing_packet:
             return "Waiting for earlier messages or membership updates. Sync again."
         if sync.invalid:
             return "Some messages could not be verified."
@@ -456,21 +421,12 @@ class SignupWorker:
                     _ = operation(gid, request.message_id)
                 self._notify(backend, gid)
                 status = "Sent."
-                try:
-                    # An acknowledged seventh send lets a founder publish promptly.
-                    sync_status = self._sync_chat(backend, gid)
-                    if sync_status != "Up to date.":
-                        status = f"Sent. {sync_status}"
-                except Exception:
-                    pass
         except Exception as error:
             if isinstance(error, ApiTransportError):
                 status = "Server unavailable. Sync or retry when connected."
             elif isinstance(error, ApiHttpError) and error.archive_rejection == "epoch-closed":
                 closed_id = request.message_id
-                status = "Epoch closed. Sync, then recover the pending send."
-            elif isinstance(error, ApiHttpError) and error.archive_rejection == "epoch-full":
-                status = "Epoch full. Sync to rotate or wait for the founder."
+                status = "Roster changed. Sync, then recover the pending send."
             elif isinstance(error, ApiHttpError) and error.status_code == 403:
                 status = "Chat access changed. Sync membership."
             elif isinstance(error, ValueError):

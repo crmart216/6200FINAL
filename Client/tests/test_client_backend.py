@@ -22,7 +22,7 @@ from Client.models.accounts.user_profile import UserProfile
 from Client.ui.signup_frontend import SignupController, SignupResult, SignupState, SignupWorker
 from Client.storage.state_store import ClientStateStore
 from Security.models.key_models.key_package import PublicKeyPackage
-from Security.services.group_services.group_service_helpers.group_state_codec import encode_epoch_zero
+from Client.membership.membership_codec import encode_state
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 
 _ORIGIN = "http://server:8000"
@@ -401,9 +401,8 @@ def test_lost_group_response_retries_original_snapshot_and_restores_offline(tmp_
         assert backend.list_groups() == [pending]
         assert backend.retry_group_creation(pending.id) == pending
         restored = backend.restore_group_state(pending.id)
-        assert restored.ratchet_tree.get_leaf(0).public_key == original.ratchet_tree.get_leaf(0).public_key
-        assert restored.transcript_hash == original.transcript_hash
-        assert encode_epoch_zero(restored) == encode_epoch_zero(original) == captured[0].snapshot
+        assert restored == original
+        assert encode_state(restored, (pending.founder_id,)) == captured[0].snapshot
 
 
 @pytest.mark.parametrize("field,value", [
@@ -575,7 +574,6 @@ def test_acceptance_saves_package_and_recovers_after_lost_response(
         restored = backend.load_private_key_package(original.package_id)
         assert restored is not None
         assert restored.init_private_key.private_bytes_raw() == original.init_private_key.private_bytes_raw()
-        assert restored.leaf_private_key.private_bytes_raw() == original.leaf_private_key.private_bytes_raw()
         assert backend.list_groups() == []
 
 

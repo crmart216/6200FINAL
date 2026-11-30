@@ -12,7 +12,6 @@ from Server.models import EpochMember, GroupEpoch, GroupInvitation, MembershipDe
 from Server.schemas.membership_delivery import MembershipInboxItem
 
 from .test_group_invitations import claimed_invitation, new_group
-from .test_message_archive import packet
 from .test_user_directory_and_key_packages import (
     alice as alice, auth, bob as bob, client as client, engine as engine, seed_account,
 )
@@ -86,7 +85,7 @@ def test_inbox_is_atomic_recipient_scoped_and_replayable(client: TestClient, bob
     }]
 
 
-def test_continuing_members_get_commits_and_rotation_preserves_vacancy(
+def test_continuing_members_get_signed_roster_updates_and_vacancy(
     client: TestClient, bob: User, engine: Engine,
 ) -> None:
     charlie = User("charlie", "Charlie")
@@ -143,17 +142,10 @@ def test_continuing_members_get_commits_and_rotation_preserves_vacancy(
     assert [(item.kind, item.payload) for item in received("bob") if item.epoch == 3] == [("removed", b"")]
     assert [(item.kind, item.payload) for item in received("charlie") if item.epoch == 3] == [("commit", b"remove")]
 
-    for _ in range(7):
-        assert client.put(f"/api/groups/demo/messages/{uuid4()}", headers=auth("alice"),
-                          json=packet(3)).status_code == 200
-    rotation = delivery("charlie", "rotation", "cm90YXRl")
-    assert publish(4, ["alice", "charlie", None], [rotation]) == 422
-    assert publish(4, vacancy, [rotation]) == 200
-    item, = [item for item in received("charlie") if item.epoch == 4]
-    assert item.kind == "rotation" and item.payload == b"rotate" and item.leaf_user_ids == vacancy
-    assert not any(item.epoch == 4 for item in received("bob"))
+    assert publish(3, vacancy, [removed, removal_commit]) == 200
+    assert publish(4, vacancy, [delivery("charlie", "commit", "YWRk")]) == 422
+    item, = [item for item in received("charlie") if item.epoch == 3]
     ack = f"{inbox}/{item.delivery_id}/ack"
     assert client.put(ack, headers=auth("bob")).status_code == 404
     assert client.put(ack, headers=auth("charlie")).status_code == 204
-    assert publish(4, vacancy, [rotation]) == 200
-    assert not any(item.epoch == 4 for item in received("charlie"))
+    assert not any(item.epoch == 3 for item in received("charlie"))

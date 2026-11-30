@@ -11,7 +11,6 @@ from ..schemas.encrypted_message_upload import EncryptedMessageUpload
 from ..schemas.transcript_entry import TranscriptEntry
 from .groups import Conflict, Forbidden, archived_count, current_epoch
 from ..schemas.archive_status import ArchiveStatus
-from Security.models.group_models.group_state import EPOCH_MESSAGE_LIMIT
 
 
 class ArchiveNotFound(Exception):
@@ -19,10 +18,6 @@ class ArchiveNotFound(Exception):
 
 
 class ArchiveClosed(Exception):
-    pass
-
-
-class ArchiveFull(Exception):
     pass
 
 
@@ -36,7 +31,7 @@ def status(db: Session, group_id: str, caller: str, epoch: int | None) -> Archiv
             raise Forbidden("Current and requested epoch membership is required")
         return ArchiveStatus(
             group_id=group_id, active_epoch=active, epoch=selected,
-            accepted=archived_count(db, group_id, selected), limit=EPOCH_MESSAGE_LIMIT,
+            accepted=archived_count(db, group_id, selected),
         )
 
 
@@ -53,15 +48,14 @@ def upload(
             raise ArchiveNotFound("Unknown group")
         if db.get(GroupEpoch, (group_id, packet.epoch)) is None:
             raise ArchiveNotFound("Unknown epoch")
-        if db.get(EpochMember, (group_id, packet.epoch, caller)) is None:
-            raise Forbidden("Membership in the packet's epoch is required")
+        active = current_epoch(db, group_id)
+        if any(db.get(EpochMember, (group_id, revision, caller)) is None for revision in {active, packet.epoch}):
+            raise Forbidden("Current and message roster membership are required")
 
         message = db.get(Message, (group_id, message_id))
         if message is None:
-            if packet.epoch != current_epoch(db, group_id):
+            if packet.epoch != active:
                 raise ArchiveClosed
-            if archived_count(db, group_id, packet.epoch) >= EPOCH_MESSAGE_LIMIT:
-                raise ArchiveFull
             message = Message(group_id=group_id, message_id=message_id,
                                         transcript_index=group.next_transcript_index,
                                         epoch=packet.epoch, ciphertext=packet.ciphertext,

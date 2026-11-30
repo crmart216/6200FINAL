@@ -29,16 +29,14 @@ def archive_errors() -> Generator[None, None, None]:
     with group_errors():
         try:
             yield
-        except archive.ArchiveFull:
-            raise HTTPException(409, "The active epoch is full", headers={"X-Archive-Rejection": "epoch-full"}) from None
         except archive.ArchiveClosed:
-            raise HTTPException(409, "The message epoch has closed", headers={"X-Archive-Rejection": "epoch-closed"}) from None
+            raise HTTPException(409, "The message roster revision has closed", headers={"X-Archive-Rejection": "epoch-closed"}) from None
         except archive.ArchiveNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
 
 
 @router.put("/{group_id}/messages/{message_ref}", summary="Archive an encrypted message",
-            responses={403: {"description": "Caller was outside the packet epoch"},
+            responses={403: {"description": "Caller is outside the current or message roster"},
                         404: {"description": "Unknown group or epoch"},
                         409: {"description": "Message UUID already holds different content"}})
 

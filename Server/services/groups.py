@@ -2,7 +2,6 @@ from uuid import UUID
 
 from sqlalchemy import func, insert, select
 
-from Security.models.group_models.group_state import EPOCH_MESSAGE_LIMIT
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -150,10 +149,7 @@ def publish(
                 raise Conflict("This epoch does not add an invited member")
 
             previous = _deliveries(db, group_id, previous_epoch)
-            if membership is None and (previous or (
-                not added and set(members) == previous_members
-                and archived_count(db, group_id, previous_epoch) >= EPOCH_MESSAGE_LIMIT
-            )):
+            if membership is None and previous:
                 raise Conflict("This group requires durable membership delivery")
             store_epoch(db, group_id, epoch, ordered)
             if membership is not None:
@@ -201,13 +197,7 @@ def _queue_membership(
     else:
         old_leaves = _historical_leaves(db, group_id, epoch - 1, founder)
     added, removed = members - old_members, old_members - members
-    rotation = any(item.kind == "rotation" for item in publication.deliveries)
-    if rotation:
-        if added or removed or invitation_id is not None:
-            raise InvalidRoster("Rotation must preserve the roster")
-        if archived_count(db, group_id, epoch - 1) < EPOCH_MESSAGE_LIMIT:
-            raise Conflict("The prior archive epoch has not reached the rotation limit")
-    elif len(added) + len(removed) != 1:
+    if len(added) + len(removed) != 1:
         raise InvalidRoster("A membership publication must add or remove exactly one member")
     expected_leaves: list[str | None] = [
         None if user_id is not None and user_id in removed else user_id for user_id in old_leaves
@@ -219,10 +209,6 @@ def _queue_membership(
     eligible = {user_id: "commit" for user_id in old_members & members if user_id != founder}
     eligible.update(dict.fromkeys(added, "welcome"))
     eligible.update(dict.fromkeys(removed, "removed"))
-    if rotation:
-        eligible = dict.fromkeys((members - {founder}) or {founder}, "rotation")
-        if len({item.payload for item in publication.deliveries}) != 1:
-            raise InvalidRoster("Rotation deliveries must carry the same commit")
     supplied = {item.recipient_user_id: item.kind for item in publication.deliveries}
     if supplied != eligible or len(supplied) != len(publication.deliveries):
         raise InvalidRoster("Membership deliveries do not match the eligible recipients")

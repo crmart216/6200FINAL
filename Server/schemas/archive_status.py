@@ -6,4 +6,3 @@ class ArchiveStatus(BaseModel):
     active_epoch: int
     epoch: int
     accepted: int
-    limit: int

@@ -71,13 +71,13 @@ bearer-token requests.
    or with `"decision": "accept"` and a fresh signed `key_package`.
 3. The founder polls outgoing `accepted` and `claimed` invitations separately,
    then calls `POST /api/invitations/{invitation_id}/claim`. Retries return the
-   same package. Clients exchange their signed Commit and encrypted Welcome.
+   same package. The founder sends signed roster updates and a recipient-encrypted Welcome.
 4. The founder publishes the full roster using
    `PUT /api/groups/{group_id}/epochs/{epoch}` with `invitation_id` and
    `member_user_ids`. Each epoch can add one invited member. The server commits
    the roster and marks the invitation completed in the same transaction.
-   Retry with the same invitation ID and roster. Rotations and removals
-   require only the roster.
+   Retry with the same invitation ID, roster, and deliveries. A removal
+   requires the new roster and its deliveries.
 
 A founder can create 20 new invitations per rolling minute across all groups.
 Equivalent retries do not use that quota. Pending and accepted invitations
