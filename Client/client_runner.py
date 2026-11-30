@@ -10,17 +10,17 @@ from typing import Literal
 
 from demo_config import get_demo_key
 
-from .api_client import ApiClient
-from .chat_live import SyncHints, listen, peer_address
-from .client_backend import ClientBackend
-from .client_frontend import ClientFrontend
-from .identity import IdentityService
-from .protocol_events import ProtocolFeed
-from .protocol_registration import ProtocolRegistration
-from .protocol_ws import ProtocolWsSettings, listen_protocol
-from .prototype_backend import PrototypeBackend
-from .signup_frontend import SignupFrontend, SignupWorker
-from .state_store import ClientStateStore
+from .networking.api_client import ApiClient
+from .networking.chat_live import SyncHints, listen, peer_address
+from .backend.client_backend import ClientBackend
+from .ui.client_frontend import ClientFrontend
+from .identity.service import IdentityService
+from .inspection.protocol_events import ProtocolFeed
+from .inspection.protocol_registration import ProtocolRegistration
+from .inspection.protocol_ws import ProtocolWsSettings, listen_protocol
+from .backend.prototype_backend import PrototypeBackend
+from .ui.signup_frontend import SignupFrontend, SignupWorker
+from .storage.state_store import ClientStateStore
 
 
 class _Arguments(Namespace):

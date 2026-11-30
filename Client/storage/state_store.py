@@ -13,14 +13,14 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from Security.models.key_models.key_package import PrivateKeyPackage, PublicKeyPackage
 
 from Security.models.key_models.protocols.application_message import ApplicationMessage
-from .chat import ChatEntry
-from .membership_codec import decode_publication, encode_publication
-from .models.membership import AppliedMembership, StagedMembership
-from .models.group_summary import GroupSummary
-from .models.local_group import GroupStatus, LocalGroup
-from .models.local_identity import LocalIdentity
-from .models.local_invitation_package import LocalInvitationPackage
-from .models.user_profile import UserProfile
+from ..models.messaging.chat import ChatEntry
+from ..membership.membership_codec import decode_publication, encode_publication
+from ..models.groups.membership import AppliedMembership, StagedMembership
+from ..models.groups.group_summary import GroupSummary
+from ..models.groups.local_group import GroupStatus, LocalGroup
+from ..models.accounts.local_identity import LocalIdentity
+from ..models.invitations.local_invitation_package import LocalInvitationPackage
+from ..models.accounts.user_profile import UserProfile
 
 
 class ClientStateStore:

@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 
-from .group_summary import GroupSummary
+from ..groups.group_summary import GroupSummary
 from .types import InvitationStatus
-from .user_profile import UserProfile
+from ..accounts.user_profile import UserProfile
 
 
 @dataclass(frozen=True, slots=True)

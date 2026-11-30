@@ -12,14 +12,14 @@ from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.models.user import User
 from Security.services.message_services.message_service import CapturedRatchetStep, MessageService, MissingSenderGeneration
 
-from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
-from .chat import ArchiveEntry, ChatEntry, ChatSync
-from .membership_codec import decode_state, encode_state
-from .membership_service import MembershipService
-from .models.local_identity import LocalIdentity
-from .models.membership import LeafRoster
-from .protocol_events import ProtocolFeed, message_event
-from .state_store import ClientStateStore
+from ..networking.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
+from ..models.messaging.chat import ArchiveEntry, ChatEntry, ChatSync
+from ..membership.membership_codec import decode_state, encode_state
+from ..membership.membership_service import MembershipService
+from ..models.accounts.local_identity import LocalIdentity
+from ..models.groups.membership import LeafRoster
+from ..inspection.protocol_events import ProtocolFeed, message_event
+from ..storage.state_store import ClientStateStore
 
 
 class ChatService:

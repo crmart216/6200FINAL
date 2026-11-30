@@ -12,15 +12,15 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from Client.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError, ApiTransportError
-from Client.client_backend import ClientBackend, GroupStateMismatch
-from Client.identity import IdentityService
-from Client.models.group_summary import GroupSummary
-from Client.models.local_group import LocalGroup
-from Client.models.server_invitation import ServerInvitationStatus
-from Client.models.user_profile import UserProfile
-from Client.signup_frontend import SignupController, SignupResult, SignupState, SignupWorker
-from Client.state_store import ClientStateStore
+from Client.networking.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError, ApiTransportError
+from Client.backend.client_backend import ClientBackend, GroupStateMismatch
+from Client.identity.service import IdentityService
+from Client.models.groups.group_summary import GroupSummary
+from Client.models.groups.local_group import LocalGroup
+from Client.models.invitations.server_invitation import ServerInvitationStatus
+from Client.models.accounts.user_profile import UserProfile
+from Client.ui.signup_frontend import SignupController, SignupResult, SignupState, SignupWorker
+from Client.storage.state_store import ClientStateStore
 from Security.models.key_models.key_package import PublicKeyPackage
 from Security.services.group_services.group_service_helpers.group_state_codec import encode_epoch_zero
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity

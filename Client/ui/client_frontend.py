@@ -10,7 +10,7 @@ from tkinter import messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 from typing import Literal, ParamSpec, TypeVar
 
-from .prototype_backend import Group, Invitation, Message, PrototypeBackend, User
+from ..backend.prototype_backend import Group, Invitation, Message, PrototypeBackend, User
 
 P = ParamSpec("P")
 T = TypeVar("T")

@@ -6,12 +6,12 @@ from uuid import UUID
 
 import pytest
 
-from Client.models.group_summary import GroupSummary
-from Client.models.local_group import LocalGroup
-from Client.models.local_identity import LocalIdentity
-from Client.models.local_invitation_package import LocalInvitationPackage
-from Client.models.user_profile import UserProfile
-from Client.state_store import ClientStateStore
+from Client.models.groups.group_summary import GroupSummary
+from Client.models.groups.local_group import LocalGroup
+from Client.models.accounts.local_identity import LocalIdentity
+from Client.models.invitations.local_invitation_package import LocalInvitationPackage
+from Client.models.accounts.user_profile import UserProfile
+from Client.storage.state_store import ClientStateStore
 from Security.models.user import User
 from Security.services.group_services.key_services.key_package_service import KeyPackageService
 

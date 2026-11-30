@@ -11,13 +11,13 @@ from typing import cast
 import pytest
 from websockets.sync.connection import Connection
 
-from Client.api_client import ApiTransportError
-from Client.chat_controls import ChatRequest, ChatResult
-from Client.client_backend import ClientBackend
-from Client.protocol_events import DerivationTrace, ProtocolFeed, SnapshotStart
-from Client.protocol_snapshot import ProtocolSnapshot
-from Client.protocol_ws import ProtocolWsSettings, listen_protocol
-from Client.signup_frontend import MembershipRequest, SignupWorker
+from Client.networking.api_client import ApiTransportError
+from Client.ui.chat_controls import ChatRequest, ChatResult
+from Client.backend.client_backend import ClientBackend
+from Client.inspection.protocol_events import DerivationTrace, ProtocolFeed, SnapshotStart
+from Client.inspection.protocol_snapshot import ProtocolSnapshot
+from Client.inspection.protocol_ws import ProtocolWsSettings, listen_protocol
+from Client.ui.signup_frontend import MembershipRequest, SignupWorker
 from Client.tests.test_archive_chat import ChatRelay, joined
 from Client.tests.test_chat_live import wait_for_chat
 from Client.tests.test_protocol_ws import _connect, _database_dump, _request, _subscribe  # pyright: ignore[reportPrivateUsage]
@@ -295,8 +295,8 @@ def test_disabled_chat_never_builds_event_payloads(tmp_path: Path, monkeypatch: 
     def unexpected(*args: object) -> None:
         raise AssertionError(args)
 
-    monkeypatch.setattr("Client.chat_service.message_event", unexpected)
-    monkeypatch.setattr("Client.membership_service.epoch_event", unexpected)
+    monkeypatch.setattr("Client.messaging.chat_service.message_event", unexpected)
+    monkeypatch.setattr("Client.membership.membership_service.epoch_event", unexpected)
     monkeypatch.setattr(RatchetStep, "capture", unexpected)
     with _worker(relay, "alice", None) as alice, _worker(relay, "bob", None) as bob:
         with listen_protocol(None, alice.request_protocol_snapshot) as port:

@@ -5,8 +5,8 @@ from typing import TypedDict
 
 from Security.models.group_models.managed_group_state import ManagedGroupState
 
-from .models.membership import LeafRoster
-from .models.user_profile import UserProfile
+from ..models.groups.membership import LeafRoster
+from ..models.accounts.user_profile import UserProfile
 
 
 class SnapshotIdentity(TypedDict):

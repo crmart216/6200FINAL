@@ -14,12 +14,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from Client.api_client import ApiClient
-from Client.client_backend import ClientBackend
-from Client.identity import IdentityService
-from Client.protocol_events import ProtocolFeed
-from Client.signup_frontend import SignupFrontend, SignupWorker
-from Client.state_store import ClientStateStore
+from Client.networking.api_client import ApiClient
+from Client.backend.client_backend import ClientBackend
+from Client.identity.service import IdentityService
+from Client.inspection.protocol_events import ProtocolFeed
+from Client.ui.signup_frontend import SignupFrontend, SignupWorker
+from Client.storage.state_store import ClientStateStore
 from Inspector.backend.capture import DemoCapture
 from Inspector.backend.service import Inspector, create_app
 from Server.tests.test_public_registration import client as client, engine as engine

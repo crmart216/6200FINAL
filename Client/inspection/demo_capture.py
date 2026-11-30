@@ -5,7 +5,7 @@ from Inspector.backend.capture import DemoCapture, Metadata, ReceiveLeaf
 from Security.models.group_models.managed_group_state import ManagedGroupState
 from Security.services.message_services.message_service import MessageService
 
-from .models.user_profile import UserProfile
+from ..models.accounts.user_profile import UserProfile
 
 
 def encoded(value: bytes) -> str:

@@ -4,8 +4,8 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from .models.local_identity import LocalIdentity
-from .models.user_profile import UserProfile
+from ..models.accounts.local_identity import LocalIdentity
+from ..models.accounts.user_profile import UserProfile
 
 
 def _load_private_key(identity: LocalIdentity) -> Ed25519PrivateKey:

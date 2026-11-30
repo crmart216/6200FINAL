@@ -18,12 +18,12 @@ from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import ClientConnection, connect
 from websockets.sync.connection import Connection
 
-from Client.client_backend import ClientBackend
-from Client.protocol_events import SnapshotStart
-from Client.protocol_registration import ProtocolRegistration
-from Client.protocol_snapshot import ProtocolSnapshot
-from Client.protocol_ws import ProtocolWsSettings, listen_protocol
-from Client.signup_frontend import SignupWorker
+from Client.backend.client_backend import ClientBackend
+from Client.inspection.protocol_events import SnapshotStart
+from Client.inspection.protocol_registration import ProtocolRegistration
+from Client.inspection.protocol_snapshot import ProtocolSnapshot
+from Client.inspection.protocol_ws import ProtocolWsSettings, listen_protocol
+from Client.ui.signup_frontend import SignupWorker
 from Client.tests.test_archive_chat import ChatRelay, joined
 
 

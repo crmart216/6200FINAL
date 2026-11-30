@@ -10,8 +10,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from Client.api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
-from Client.membership_codec import decode_state, encode_state
+from Client.networking.api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
+from Client.membership.membership_codec import decode_state, encode_state
 from Client.tests.test_membership import Relay, _accept  # pyright: ignore[reportPrivateUsage]
 
 

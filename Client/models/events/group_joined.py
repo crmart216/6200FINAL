@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from .group_summary import GroupSummary
+from ..groups.group_summary import GroupSummary
 
 
 @dataclass(frozen=True, slots=True)

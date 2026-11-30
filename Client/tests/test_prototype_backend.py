@@ -4,7 +4,7 @@ from typing import TypeAlias
 
 import pytest
 
-from Client.prototype_backend import PrototypeBackend
+from Client.backend.prototype_backend import PrototypeBackend
 
 
 Demo: TypeAlias = tuple[PrototypeBackend, list[tuple[int, Callable[[], None]]]]

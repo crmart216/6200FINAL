@@ -17,13 +17,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from Security.models.user import User
 from Security.services.message_services.message_service import MessageService
 
-from Client.api_client import ApiClient, ApiTransportError
-from Client.client_backend import ClientBackend
-from Client.identity import IdentityService
-from Client.models.local_identity import LocalIdentity
-from Client.models.user_profile import UserProfile
-from Client.protocol_events import ProtocolFeed
-from Client.state_store import ClientStateStore
+from Client.networking.api_client import ApiClient, ApiTransportError
+from Client.backend.client_backend import ClientBackend
+from Client.identity.service import IdentityService
+from Client.models.accounts.local_identity import LocalIdentity
+from Client.models.accounts.user_profile import UserProfile
+from Client.inspection.protocol_events import ProtocolFeed
+from Client.storage.state_store import ClientStateStore
 
 
 class InvitationWire(TypedDict):

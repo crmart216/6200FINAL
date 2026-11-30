@@ -34,6 +34,25 @@ in `--server-url`. If port forwarding changes the advertised port, use
 `--websocket-bind-port` for the actual container port. A `wss://` advertised
 address requires TLS termination in front of the plain WebSocket listener.
 
+## Client package layout
+
+`python -m Client.client_runner` launches the client, and
+`python -m Client.run_tests` runs the client test suite. Both entry points
+remain at the package root.
+
+| Directory | Purpose |
+| --- | --- |
+| `backend/` | Real client orchestration and the in-memory prototype backend. |
+| `ui/` | Tkinter views, signup worker, and conversation controls. |
+| `networking/` | HTTP API client and peer WebSocket sync notifications. |
+| `messaging/` | Encrypted chat, archive synchronization, and outbox retries. |
+| `membership/` | Group membership transitions and their versioned encodings. |
+| `identity/` | Local identity creation and signing of registration proofs. |
+| `storage/` | SQLite persistence. |
+| `inspection/` | Demo captures, protocol snapshots and events, and the Inspector WebSocket and registration. |
+| `models/` | Account and registration records in `accounts/`, group and roster state in `groups/`, invitation data in `invitations/`, chat and archive records in `messaging/`, and client event types in `events/`. |
+| `tests/` | Client unit and integration coverage. |
+
 ## Smoke test
 
 1. Register Alice and Bob. Have Alice create a group, invite Bob, and

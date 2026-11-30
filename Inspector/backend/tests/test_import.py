@@ -4,8 +4,8 @@ from uuid import uuid4
 import httpx
 from fastapi.testclient import TestClient
 
-from Client.demo_capture import freeze
-from Client.models.user_profile import UserProfile
+from Client.inspection.demo_capture import freeze
+from Client.models.accounts.user_profile import UserProfile
 from Inspector.backend.service import Inspector, create_app
 from Inspector.backend.contracts import DemoEnvelope, InspectionResponse
 from Security.tests.test_epoch_rotation import Chat, chat as chat, managed, send

@@ -10,10 +10,10 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
-from Client.chat_controls import ChatRequest, ChatResult
-from Client.chat_live import MAX_FRAME, SyncHints, listen, notify_peer
-from Client.client_backend import ClientBackend
-from Client.signup_frontend import SignupWorker
+from Client.ui.chat_controls import ChatRequest, ChatResult
+from Client.networking.chat_live import MAX_FRAME, SyncHints, listen, notify_peer
+from Client.backend.client_backend import ClientBackend
+from Client.ui.signup_frontend import SignupWorker
 
 from Client.tests.test_archive_chat import ChatRelay, joined
 
@@ -81,7 +81,7 @@ def test_worker_live_and_reopen_catch_up_across_rotation(tmp_path: Path, monkeyp
             assert relay.archive  # Publication must already have a receipt.
             notify_peer(f"ws://127.0.0.1:{port}/inbox", group_id)
 
-        monkeypatch.setattr("Client.signup_frontend.notify_peer", wake_bob)
+        monkeypatch.setattr("Client.ui.signup_frontend.notify_peer", wake_bob)
         with running(relay, "bob", bob_hints) as bob, running(relay, "alice", SyncHints()) as alice:
             _ = wait_for_chat(bob, "live", 0)
             _ = wait_for_chat(alice, "live", 0)
@@ -93,7 +93,7 @@ def test_worker_live_and_reopen_catch_up_across_rotation(tmp_path: Path, monkeyp
     def unavailable(_url: str, _group_id: str) -> None:
         raise OSError("Peer offline")
 
-    monkeypatch.setattr("Client.signup_frontend.notify_peer", unavailable)
+    monkeypatch.setattr("Client.ui.signup_frontend.notify_peer", unavailable)
     with running(relay, "alice", SyncHints()) as alice:
         _ = wait_for_chat(alice, "live", 1)
         for count in range(2, 8):
@@ -129,7 +129,7 @@ class InterruptibleArchive(ChatRelay):
 
 
 def test_running_worker_recovers_connectivity_without_a_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("Client.signup_frontend._RECONCILE_SECONDS", 0.1)
+    monkeypatch.setattr("Client.ui.signup_frontend._RECONCILE_SECONDS", 0.1)
     relay = InterruptibleArchive(tmp_path)
     gid = joined(relay, "bob")
     relay.disconnect_bob.set()

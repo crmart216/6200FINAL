@@ -7,10 +7,10 @@ import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from Client.identity import IdentityService
-from Client.models.local_identity import LocalIdentity
-from Client.models.user_profile import UserProfile
-from Client.state_store import ClientStateStore
+from Client.identity.service import IdentityService
+from Client.models.accounts.local_identity import LocalIdentity
+from Client.models.accounts.user_profile import UserProfile
+from Client.storage.state_store import ClientStateStore
 
 _PROFILE = UserProfile("ryan-1", "Ryán 李")
 _CHALLENGE_ID = UUID("f1bf3829-d1a6-42ee-bc1c-fdfee93adbee")

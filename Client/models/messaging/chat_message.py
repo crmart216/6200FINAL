@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from .user_profile import UserProfile
+from ..accounts.user_profile import UserProfile
 
 
 @dataclass(frozen=True, slots=True)

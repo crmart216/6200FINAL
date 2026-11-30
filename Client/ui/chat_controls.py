@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from uuid import UUID
 
-from .chat import ChatEntry, ChatSync
+from ..models.messaging.chat import ChatEntry, ChatSync
 
 ChatAction = Literal["history", "sync", "live", "send", "retry", "recover", "capture"]
 

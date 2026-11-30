@@ -13,17 +13,17 @@ from Security.services.group_services.group_service_helpers.group_state_codec im
 from Security.services.group_services.group_service_helpers.welcome_service import WelcomeService
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 
-from .api_client import ApiClient, ApiClientError
+from ..networking.api_client import ApiClient, ApiClientError
 from .membership_codec import decode_commit, decode_state, decode_welcome, encode_commit, encode_state, encode_welcome
-from .models.local_group import LocalGroup
-from .models.local_identity import LocalIdentity
-from .models.membership import (
+from ..models.groups.local_group import LocalGroup
+from ..models.accounts.local_identity import LocalIdentity
+from ..models.groups.membership import (
     AppliedMembership, LeafRoster, MembershipArtifact, MembershipDelivery, MembershipPublication,
     MembershipSyncResult, StagedMembership,
 )
-from .protocol_events import ProtocolFeed, epoch_event
-from .protocol_snapshot import build_snapshot
-from .state_store import ClientStateStore
+from ..inspection.protocol_events import ProtocolFeed, epoch_event
+from ..inspection.protocol_snapshot import build_snapshot
+from ..storage.state_store import ClientStateStore
 
 
 class MembershipService:

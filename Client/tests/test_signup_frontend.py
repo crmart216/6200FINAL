@@ -12,16 +12,16 @@ import pytest
 
 from Security.models.key_models.protocols.application_message import ApplicationMessage
 
-from Client.api_client import ApiHttpError, ApiTransportError
-from Client.chat import ChatEntry, ChatSync
-from Client.chat_controls import ChatResult
-from Client.models.group_summary import GroupSummary
-from Client.models.membership import MembershipSyncResult
-from Client.models.server_invitation import ServerInvitation
-from Client.models.types import InvitationDecision
-from Client.models.user_profile import UserProfile
-from Client.protocol_snapshot import ProtocolSnapshot
-from Client.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
+from Client.networking.api_client import ApiHttpError, ApiTransportError
+from Client.models.messaging.chat import ChatEntry, ChatSync
+from Client.ui.chat_controls import ChatResult
+from Client.models.groups.group_summary import GroupSummary
+from Client.models.groups.membership import MembershipSyncResult
+from Client.models.invitations.server_invitation import ServerInvitation
+from Client.models.invitations.types import InvitationDecision
+from Client.models.accounts.user_profile import UserProfile
+from Client.inspection.protocol_snapshot import ProtocolSnapshot
+from Client.ui.signup_frontend import GroupLists, SignupController, SignupState, SignupWorker
 
 _PROFILE = UserProfile("user-1", "Ryan Martin")
 _FIRST_PEER = UserProfile("user-2", "Ryan Martin")

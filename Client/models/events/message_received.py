@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from .chat_message import ChatMessage
+from ..messaging.chat_message import ChatMessage
 
 
 @dataclass(frozen=True, slots=True)

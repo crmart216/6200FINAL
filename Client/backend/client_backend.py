@@ -1,6 +1,6 @@
 """Coordinate signup, local account restoration, and directory reads."""
 
-from .demo_capture import freeze
+from ..inspection.demo_capture import freeze
 from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -13,22 +13,22 @@ from Security.services.group_services.group_service_helpers.group_state_codec im
 from Security.services.group_services.key_services.key_package_service import KeyPackageService, TrustedIdentity
 from Security.services.group_services.key_services.tree_key_service import TreeKeyService
 
-from .api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
-from .chat import ChatEntry, ChatSync
-from .chat_service import ChatService
-from .identity import IdentityService
-from .membership_service import MembershipService
-from .models.group_summary import GroupSummary
-from .models.local_group import LocalGroup
-from .models.local_identity import LocalIdentity
-from .models.membership import MembershipSyncResult
-from .models.local_invitation_package import LocalInvitationPackage
-from .models.server_invitation import ServerInvitation
-from .models.types import InvitationDecision
-from .models.user_profile import UserProfile
-from .protocol_events import ProtocolFeed
-from .protocol_snapshot import ProtocolSnapshot, build_snapshot
-from .state_store import ClientStateStore
+from ..networking.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError
+from ..models.messaging.chat import ChatEntry, ChatSync
+from ..messaging.chat_service import ChatService
+from ..identity.service import IdentityService
+from ..membership.membership_service import MembershipService
+from ..models.groups.group_summary import GroupSummary
+from ..models.groups.local_group import LocalGroup
+from ..models.accounts.local_identity import LocalIdentity
+from ..models.groups.membership import MembershipSyncResult
+from ..models.invitations.local_invitation_package import LocalInvitationPackage
+from ..models.invitations.server_invitation import ServerInvitation
+from ..models.invitations.types import InvitationDecision
+from ..models.accounts.user_profile import UserProfile
+from ..inspection.protocol_events import ProtocolFeed
+from ..inspection.protocol_snapshot import ProtocolSnapshot, build_snapshot
+from ..storage.state_store import ClientStateStore
 
 
 class GroupStateMismatch(ValueError):

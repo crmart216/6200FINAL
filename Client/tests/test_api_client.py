@@ -8,13 +8,13 @@ import pytest
 
 from Security.models.key_models.key_package import PublicKeyPackage
 
-from Client.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError, ApiTransportError
-from Client.models.group_registration_result import GroupRegistrationResult
-from Client.models.registered_user import RegisteredUser
-from Client.models.registration_challenge import RegistrationChallenge
-from Client.models.registration_result import RegistrationResult
-from Client.models.server_invitation import ServerInvitation
-from Client.models.user_profile import UserProfile
+from Client.networking.api_client import ApiClient, ApiHttpError, ApiMalformedResponseError, ApiTransportError
+from Client.models.groups.group_registration_result import GroupRegistrationResult
+from Client.models.accounts.registered_user import RegisteredUser
+from Client.models.accounts.registration_challenge import RegistrationChallenge
+from Client.models.accounts.registration_result import RegistrationResult
+from Client.models.invitations.server_invitation import ServerInvitation
+from Client.models.accounts.user_profile import UserProfile
 
 _ORIGIN = "http://server:8000"
 _PROFILE = UserProfile("ryan-1", "Ryán 李")

@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
@@ -8,9 +10,22 @@ from unittest.mock import MagicMock
 import pytest
 
 from Client import client_runner
-from Client.protocol_events import ProtocolFeed
-from Client.protocol_registration import ProtocolRegistration
-from Client.protocol_ws import ProtocolWsSettings, SnapshotReader
+from Client.inspection.protocol_events import ProtocolFeed
+from Client.inspection.protocol_registration import ProtocolRegistration
+from Client.inspection.protocol_ws import ProtocolWsSettings, SnapshotReader
+
+
+def test_module_help_loads_the_client_packages() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "Client.client_runner", "--help"],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--mode {prototype,real}" in result.stdout
+    assert "--server-url" in result.stdout
+    assert "--websocket-url" in result.stdout
 
 
 def real_args(tmp_path: Path) -> list[str]:

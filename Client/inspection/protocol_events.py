@@ -10,7 +10,7 @@ from uuid import UUID
 from Inspector.backend.capture import encode_message_key
 from Security.services.message_services.message_service import CapturedRatchetStep
 
-from .models.membership import LeafRoster
+from ..models.groups.membership import LeafRoster
 from .protocol_snapshot import ProtocolSnapshot, SnapshotNode
 
 

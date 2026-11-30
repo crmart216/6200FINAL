@@ -7,9 +7,9 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi.testclient import TestClient
 
-from Client.demo_capture import freeze
-from Client.models.user_profile import UserProfile
-from Client.protocol_events import ProtocolFeed
+from Client.inspection.demo_capture import freeze
+from Client.models.accounts.user_profile import UserProfile
+from Client.inspection.protocol_events import ProtocolFeed
 from Client.tests.test_archive_chat import ChatRelay, joined
 from Inspector.backend.capture import DemoCapture, decode_message_key, encode_message_key
 from Inspector.backend.contracts import MessageKeyResult

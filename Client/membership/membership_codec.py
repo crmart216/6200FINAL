@@ -14,7 +14,7 @@ from Security.models.key_models.protocols.commit import SignedCommit
 from Security.models.key_models.protocols.proposal import Proposal, UpdatePath, UpdatePathNode
 from Security.models.key_models.protocols.welcome import Welcome
 
-from .models.membership import LeafRoster, MembershipArtifact, MembershipPublication
+from ..models.groups.membership import LeafRoster, MembershipArtifact, MembershipPublication
 
 
 def _encode(document: object) -> bytes:

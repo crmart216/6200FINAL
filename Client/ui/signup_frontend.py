@@ -15,18 +15,18 @@ from tkinter import ttk
 from typing import Literal, Protocol, cast
 from uuid import UUID
 
-from .api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
-from .client_backend import GroupStateMismatch
-from .chat import ChatEntry
+from ..networking.api_client import ApiHttpError, ApiMalformedResponseError, ApiTransportError
+from ..backend.client_backend import GroupStateMismatch
+from ..models.messaging.chat import ChatEntry
 from .chat_controls import ChatAction, ChatBackend, ChatRequest, ChatResult, Conversation
-from .chat_live import SyncHints, notify_peer
-from .models.group_summary import GroupSummary
-from .models.membership import MembershipSyncResult
-from .models.server_invitation import ServerInvitation
-from .models.types import InvitationDecision
-from .models.user_profile import UserProfile
-from .protocol_events import ProtocolFeed, SnapshotStart
-from .protocol_snapshot import ProtocolSnapshot
+from ..networking.chat_live import SyncHints, notify_peer
+from ..models.groups.group_summary import GroupSummary
+from ..models.groups.membership import MembershipSyncResult
+from ..models.invitations.server_invitation import ServerInvitation
+from ..models.invitations.types import InvitationDecision
+from ..models.accounts.user_profile import UserProfile
+from ..inspection.protocol_events import ProtocolFeed, SnapshotStart
+from ..inspection.protocol_snapshot import ProtocolSnapshot
 
 
 class SignupBackend(ChatBackend, Protocol):

@@ -13,16 +13,16 @@ import httpx
 from Security.models.key_models.key_package import PublicKeyPackage
 from Security.models.key_models.protocols.application_message import ApplicationMessage
 
-from .chat import ArchiveEntry, ArchiveReceipt, ArchiveStatus
-from .models.group_summary import GroupSummary
-from .models.membership import MembershipArtifact, MembershipDelivery, MembershipPublication
-from .models.group_registration_result import GroupRegistrationResult
-from .models.registered_user import RegisteredUser
-from .models.registration_challenge import RegistrationChallenge
-from .models.registration_result import RegistrationResult
-from .models.server_invitation import ServerInvitation
-from .models.types import InvitationDecision
-from .models.user_profile import UserProfile
+from ..models.messaging.chat import ArchiveEntry, ArchiveReceipt, ArchiveStatus
+from ..models.groups.group_summary import GroupSummary
+from ..models.groups.membership import MembershipArtifact, MembershipDelivery, MembershipPublication
+from ..models.groups.group_registration_result import GroupRegistrationResult
+from ..models.accounts.registered_user import RegisteredUser
+from ..models.accounts.registration_challenge import RegistrationChallenge
+from ..models.accounts.registration_result import RegistrationResult
+from ..models.invitations.server_invitation import ServerInvitation
+from ..models.invitations.types import InvitationDecision
+from ..models.accounts.user_profile import UserProfile
 
 _T = TypeVar("_T")
 _HTTP_MESSAGES = {
